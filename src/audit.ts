@@ -73,6 +73,45 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+function acquireLockFile(lockPath: string): () => void {
+  const deadline = Date.now() + LOCK_TIMEOUT_MS;
+  while (true) {
+    try {
+      const fd = openSync(lockPath, "wx", 0o600);
+      closeSync(fd);
+      return () => {
+        try {
+          unlinkSync(lockPath);
+        } catch {
+          /* already gone */
+        }
+      };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      try {
+        if (Date.now() - statSync(lockPath).mtimeMs > STALE_LOCK_MS) {
+          unlinkSync(lockPath);
+          continue;
+        }
+      } catch {
+        continue; // the holder released between the open and the stat
+      }
+      if (Date.now() > deadline) throw new Error(`audit log lock timeout: ${lockPath}`);
+      sleepSync(5);
+    }
+  }
+}
+
+function withLogLock<T>(logPath: string, fn: () => T): T {
+  mkdirSync(dirname(logPath), { recursive: true, mode: 0o700 });
+  const release = acquireLockFile(`${logPath}.lock`);
+  try {
+    return fn();
+  } finally {
+    release();
+  }
+}
+
 /**
  * The append-only JSONL record. One line per message that crosses the fence;
  * each line carries the SHA-256 of the previous line (`prev_sha256`), so a
@@ -114,9 +153,7 @@ export class AuditLog {
     reason?: string;
     raw?: string;
   }): void {
-    mkdirSync(dirname(this.cfg.path), { recursive: true, mode: 0o700 });
-    const release = this.acquireLock();
-    try {
+    withLogLock(this.cfg.path, () => {
       this.rotateIfNeeded();
       const row: LogRow = {
         ts: new Date().toISOString(),
@@ -134,9 +171,7 @@ export class AuditLog {
         row.content = redact(this.scrubKeys(fields.raw));
       }
       this.writeRow(row);
-    } finally {
-      release();
-    }
+    });
   }
 
   // Every string in the message is redacted after parsing, and a configured
@@ -238,36 +273,6 @@ export class AuditLog {
     });
   }
 
-  private acquireLock(): () => void {
-    const lockPath = `${this.cfg.path}.lock`;
-    const deadline = Date.now() + LOCK_TIMEOUT_MS;
-    while (true) {
-      try {
-        const fd = openSync(lockPath, "wx", 0o600);
-        closeSync(fd);
-        return () => {
-          try {
-            unlinkSync(lockPath);
-          } catch {
-            /* already gone */
-          }
-        };
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-        try {
-          if (Date.now() - statSync(lockPath).mtimeMs > STALE_LOCK_MS) {
-            unlinkSync(lockPath);
-            continue;
-          }
-        } catch {
-          continue; // the holder released between the open and the stat
-        }
-        if (Date.now() > deadline) throw new Error(`audit log lock timeout: ${lockPath}`);
-        sleepSync(5);
-      }
-    }
-  }
-
   // The last complete line's hash, read under the writer lock so a concurrent
   // writer's row is always seen.
   private readLastLineHash(): string | null {
@@ -287,12 +292,15 @@ export class AuditLog {
         const buf = Buffer.alloc(len);
         readSync(fd, buf, 0, len, size - len);
         const text = buf.toString("utf8");
-        const lines = text.split("\n").filter((l) => l.trim().length > 0);
-        if (lines.length > 0 && (len === size || text.includes("\n"))) {
-          const last = lines[lines.length - 1]!;
-          return sha256(last);
+        // The tail chunk is only trustworthy once it holds the newline that
+        // ends the previous row: two newlines means the final row is whole,
+        // even when that row is far larger than the first window.
+        const newlines = (text.match(/\n/g) ?? []).length;
+        if (len === size || newlines >= 2) {
+          const lines = text.split("\n").filter((l) => l.trim().length > 0);
+          const last = lines[lines.length - 1];
+          return last === undefined ? null : sha256(last);
         }
-        if (len === size) return null;
         chunk *= 4;
       }
     } finally {
@@ -326,6 +334,20 @@ export function readAnchor(path: string): Anchor | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Verify a log file under the writer lock, so a live session appending between
+ * the line read and the anchor read cannot produce a false alarm.
+ */
+export function verifyLogFile(path: string): VerifyResult {
+  if (!existsSync(path)) return { ok: false, rows: 0, error: "log not found" };
+  return withLogLock(path, () =>
+    verifyLog(
+      readLogLines(path).filter((l) => l.trim().length > 0),
+      readAnchor(path),
+    ),
+  );
 }
 
 /**

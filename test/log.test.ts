@@ -182,6 +182,24 @@ describe("audit log", () => {
     expect(text).toContain("[REDACTED]");
   });
 
+  test("long row: a row past the read window still chains (ISC-44)", async () => {
+    const policy = writePolicy({ tools: { counter: {} }, requests: {} });
+    const s = spawnSession(wrap(policy));
+    try {
+      await init(s);
+      // A ~40KB blocked row: the tool name is embedded in both `tool` and
+      // `reason`, far past the 8KB read window.
+      s.writeLine(rpc(800, "tools/call", { name: "Z".repeat(20000), arguments: {} }));
+      await s.readJsonUntil((o) => o.id === 800);
+      s.writeLine(rpc(801, "tools/call", { name: "counter", arguments: {} }));
+      await s.readJsonUntil((o) => o.id === 801);
+    } finally {
+      await s.close();
+    }
+    expect(readRows(s.logPath).length).toBe(2);
+    expect(tail(["--verify", "--log", s.logPath]).exitCode).toBe(0);
+  });
+
   test("hash chain: tail --verify detects a removed or inserted row (ISC-44)", async () => {
     const policy = writePolicy({ tools: { echo: {} }, requests: {} });
     const s = spawnSession(wrap(policy));

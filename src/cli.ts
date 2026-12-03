@@ -1,6 +1,6 @@
 import { runProxy } from "./proxy";
 import { loadPolicyFile, type Policy } from "./policy";
-import { defaultLogPath, readAnchor, readLogLines, verifyLog } from "./audit";
+import { defaultLogPath, readLogLines, verifyLogFile } from "./audit";
 import { version, gitSha } from "./version";
 
 const HELP = `mcpfence — local MCP tool-call fence
@@ -41,7 +41,7 @@ function runTail(args: string[]): number {
   const lines = readLogLines(logPath).filter((l) => l.trim().length > 0);
 
   if (args.includes("--verify")) {
-    const result = verifyLog(lines, readAnchor(logPath));
+    const result = verifyLogFile(logPath);
     process.stdout.write(JSON.stringify(result) + "\n");
     return result.ok ? 0 : 1;
   }
