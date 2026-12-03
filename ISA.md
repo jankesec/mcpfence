@@ -8,7 +8,7 @@ progress: 42/62
 milestone: "v0.1"
 milestone_progress: 42/62
 started: 2026-12-03T12:25:00Z
-updated: 2026-12-03T16:06:00Z
+updated: 2026-12-03T16:22:00Z
 principal_stated_goal: "mcpbait'in savunmacı karşılığı: AI ajan tool çağrıları için yerel koruma"
 principal_stated_goal_source: "GitHub issue jankesec/mcpfence#1"
 principal_stated_goal_signal: 2
@@ -314,6 +314,7 @@ Comparator role: `adapt — mcpbait`.
 - 2026-12-03 15:56: ISC-45's Test Strategy row pointed at `scripts/log-mode-check.sh`, which does not exist; the eval is now the bun test that asserts the mode, and the rows that still name unwritten scripts (ISC-3 socket-audit, ISC-5 full-pass-check, ISC-33 verify-egress, ISC-41/47/48 claim-audit) stay owed to F5/F0 rather than counted.
 - 2026-12-03 15:56: acceptance: pass in this slice is the builder's recorded real-CLI run — `bun run build` exit 0, `bun test` 48 pass / 0 fail, a wrapped session emitting `mcpfence: fenced`, one allowed row and one blocked row for `rm_rf`, `tail -n 5` printing both as JSON, and `tail --verify` returning `{"ok":true,"rows":2}`.
 - 2026-12-03 16:05: independent review returned `fail` on d3f716f with four blockers, all fixed before the slice was called done: (1) rotation wrote the triggering row with the pre-rotation hash, so every rotated log failed verify — the rotation row is now written first and the triggering row chains onto it; (2) `verify` could not see a removed last row or an appended forged row — a sidecar `<log>.anchor` now records the row count and last hash, and every rotated file gets its own anchor; (3) nested JSON-RPC batches bypassed policy, the log and the one-row rule in both directions — nested elements are now refused with a blocked row; (4) concurrent writers forked the chain — writers serialize on an exclusive lock file and re-read the last line from disk before chaining.
+- 2026-12-03 16:20: the second review round confirmed the four blockers fixed and found one new one: the last-row hash was read from a fixed 8KB tail window, so a row wider than the window (a ~40KB blocked row, or any `fullContent` row over 8KB) returned its partial tail's hash and broke every later link — a permanent, remotely triggerable denial of tamper-evidence. Fixed: the window grows until it holds the newline before the final row. `tail --verify` now reads lines and anchor under the writer lock, so a live session cannot false-alarm. The anchor stays unauthenticated by design (ISA decision), and a crash between the row write and the anchor write remains an advisory.
 - 2026-12-03 16:12: the automated security review found that PEM redaction stripped only the header, leaving the base64 body in a full-content row. Fixed: a complete PEM block is redacted whole, an unterminated header redacts the rest of the line, ASIA joins the secret prefixes, and every string is redacted after JSON parsing rather than only on the raw text.
 
 ## Learning
@@ -347,6 +348,8 @@ Comparator role: `adapt — mcpbait`.
 - ISC-28/44: rotation chain — the row that triggers a rotation links through the rotation row; `tail --verify` exits 0 on the live file and on every archived file (each carries its own anchor) (2026-12-03, after review fix).
 - ISC-27/44: two proxies appending to one log — 20 rows and `tail --verify` exits 0 (exclusive lock plus an on-disk last-hash read) (2026-12-03, after review fix).
 - ISC-44: deleting the last row and appending a forged row that chains onto the real last row both exit 1 against the anchor (2026-12-03, after review fix).
+- ISC-44: a ~40KB blocked row (20,000-char tool name, 40,656-byte log) followed by any call still verifies clean; the same probe failed before the read-window fix (2026-12-03, second review round).
+- ISC-44/29: `tail --verify` takes the writer lock across the line and anchor reads (2026-12-03, second review round).
 - ISC-51/39: a nested client batch is refused with `id: null`, the server counter stays unchanged and a blocked row is written; a nested server batch never reaches the client and writes a blocked row (2026-12-03, after review fix).
 - ISC-34: `test/transport.test.ts -t "malformed log row"` — client garbage writes one `passthrough` row, direction `client->server` (2026-12-03, F4).
 - ISC-36: `test/policy.test.ts -t "refusal row"` — a refused `fetch_url` writes one blocked row naming the tool (2026-12-03, F4).
