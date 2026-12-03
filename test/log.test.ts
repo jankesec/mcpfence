@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cliCmd, fixtureCmd, init, rpc, spawnSession, writePolicy } from "./helpers";
+import { sha256 } from "../src/audit";
 
 function wrap(policyPath?: string): string[] {
   return policyPath === undefined
@@ -90,6 +91,8 @@ describe("audit log", () => {
     // readRows throws on any torn line.
     const rows = readRows(logPath);
     expect(rows.length).toBe(20);
+    // Two writers, one shared file: the writers serialize, so the chain holds.
+    expect(tail(["--verify", "--log", logPath]).exitCode).toBe(0);
   });
 
   test("rotation: rotation row, no silent drop (ISC-28)", async () => {
@@ -106,13 +109,19 @@ describe("audit log", () => {
     }
 
     const dir = join(s.logPath, "..");
-    const rotated = readdirSync(dir).filter((f) => f.startsWith("audit.jsonl."));
+    const rotated = readdirSync(dir).filter((f) => f.startsWith("audit.jsonl.") && !f.endsWith(".anchor"));
     expect(rotated.length).toBeGreaterThanOrEqual(1);
 
     const all = [...rotated.map((f) => readRows(join(dir, f))), readRows(s.logPath)].flat();
     expect(all.filter((r) => r.method === "tools/call").length).toBe(12);
     expect(all.filter((r) => r.verdict === "rotation").length).toBeGreaterThanOrEqual(1);
     expect(readRows(s.logPath)[0].verdict).toBe("rotation");
+    // The row that triggered a rotation chains onto the rotation row, and
+    // every archived file stays verifiable through its own anchor.
+    expect(tail(["--verify", "--log", s.logPath]).exitCode).toBe(0);
+    for (const f of rotated) {
+      expect(tail(["--verify", "--log", join(dir, f)]).exitCode).toBe(0);
+    }
   });
 
   test("tail: prints the last N rows as JSON and exits 0 (ISC-29)", async () => {
@@ -157,6 +166,22 @@ describe("audit log", () => {
     expect(String(row.content)).toContain("visible");
   });
 
+  test("redaction: a PEM block is removed whole, not just its header (ISC-43)", async () => {
+    const pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAsecretbody1234\n-----END RSA PRIVATE KEY-----";
+    const policy = writePolicy({ tools: { echo: {} }, requests: {}, log: { fullContent: true } });
+    const s = spawnSession(wrap(policy));
+    try {
+      await init(s);
+      s.writeLine(rpc(550, "tools/call", { name: "echo", arguments: { text: pem } }));
+      await s.readJsonUntil((o) => o.id === 550);
+    } finally {
+      await s.close();
+    }
+    const text = readFileSync(s.logPath, "utf8");
+    expect(text).not.toContain("secretbody1234");
+    expect(text).toContain("[REDACTED]");
+  });
+
   test("hash chain: tail --verify detects a removed or inserted row (ISC-44)", async () => {
     const policy = writePolicy({ tools: { echo: {} }, requests: {} });
     const s = spawnSession(wrap(policy));
@@ -173,6 +198,7 @@ describe("audit log", () => {
     const lines = readFileSync(path, "utf8")
       .split("\n")
       .filter((l) => l.trim().length > 0);
+    const intact = lines.join("\n") + "\n";
 
     expect(tail(["--verify", "--log", path]).exitCode).toBe(0);
 
@@ -182,6 +208,26 @@ describe("audit log", () => {
 
     // Insert a row in the middle.
     writeFileSync(path, [lines[0], lines[1], lines[1], ...lines.slice(2)].join("\n") + "\n");
+    expect(tail(["--verify", "--log", path]).exitCode).toBe(1);
+
+    // Remove the last row: the anchor's count no longer matches.
+    writeFileSync(path, lines.slice(0, -1).join("\n") + "\n");
+    expect(tail(["--verify", "--log", path]).exitCode).toBe(1);
+
+    // Append a forged row that chains onto the real last row: the anchor's
+    // count still gives it away.
+    const forged = JSON.stringify({
+      ts: new Date().toISOString(),
+      server: "forged",
+      tool: "echo",
+      method: "tools/call",
+      direction: "client->server",
+      verdict: "allowed",
+      latency_ms: 0,
+      fingerprint: sha256("forged"),
+      prev_sha256: sha256(lines[lines.length - 1]!),
+    });
+    writeFileSync(path, intact + forged + "\n");
     expect(tail(["--verify", "--log", path]).exitCode).toBe(1);
   });
 

@@ -5,8 +5,11 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   renameSync,
   statSync,
+  unlinkSync,
+  writeFileSync,
   writeSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -37,6 +40,8 @@ export interface LogConfig {
 }
 
 export const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
+const LOCK_TIMEOUT_MS = 2000;
+const STALE_LOCK_MS = 5000;
 
 export function defaultLogPath(): string {
   const override = process.env.MCPFENCE_LOG_PATH;
@@ -49,25 +54,37 @@ export function sha256(text: string): string {
 }
 
 // Same secret shapes the policy checker rejects: the log must never hold one
-// verbatim, because the record is meant to be shared with a reviewer.
-const SECRET_RE = /(^|[^_A-Za-z0-9])(sk|ghp|gho|xox[bap]|AKIA)[_A-Za-z0-9-]{16,}/g;
-const PEM_RE = /-----BEGIN [A-Z0-9 ]*-----/gi;
+// verbatim, because the record is meant to be shared with a reviewer. A PEM
+// block is redacted whole — its body is the secret, not its header — and an
+// unterminated header redacts the rest of the line so a missing END cannot
+// leak the key material.
+const SECRET_RE = /(^|[^_A-Za-z0-9])(sk|ghp|gho|xox[bap]|AKIA|ASIA)[_A-Za-z0-9-]{16,}/g;
+const PEM_BLOCK_RE = /-----BEGIN [A-Z0-9 ]*-----[\s\S]*?-----END [A-Z0-9 ]*-----/gi;
+const PEM_OPEN_RE = /-----BEGIN [A-Z0-9 ]*-----[\s\S]*/gi;
 
 export function redact(text: string): string {
   return text
-    .replace(SECRET_RE, (_match, prefix: string) => `${prefix}[REDACTED]`)
-    .replace(PEM_RE, "[REDACTED]");
+    .replace(PEM_BLOCK_RE, "[REDACTED]")
+    .replace(PEM_OPEN_RE, "[REDACTED]")
+    .replace(SECRET_RE, (_match, prefix: string) => `${prefix}[REDACTED]`);
+}
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
 /**
  * The append-only JSONL record. One line per message that crosses the fence;
  * each line carries the SHA-256 of the previous line (`prev_sha256`), so a
- * removed or inserted row breaks the chain and `tail --verify` names it.
+ * removed or inserted row breaks the chain. A sidecar `<log>.anchor` holds the
+ * row count and the hash of the last line, so deleting the tail or appending a
+ * forged row is caught too.
+ *
+ * Writers serialize through an exclusive lock file and re-read the last line
+ * under it, so two proxy processes sharing one log produce one unbroken chain.
  */
 export class AuditLog {
   private cfg: LogConfig;
-  private lastHash: string | null = null;
-  private opened = false;
 
   constructor(config: Partial<LogConfig> = {}) {
     this.cfg = {
@@ -82,6 +99,10 @@ export class AuditLog {
     return this.cfg.path;
   }
 
+  get anchorPath(): string {
+    return `${this.cfg.path}.anchor`;
+  }
+
   append(fields: {
     server: string;
     tool: string | null;
@@ -93,96 +114,88 @@ export class AuditLog {
     reason?: string;
     raw?: string;
   }): void {
-    this.ensureOpen();
-    const row: LogRow = {
-      ts: new Date().toISOString(),
-      server: fields.server,
-      tool: fields.tool === null ? null : redact(fields.tool),
-      method: fields.method === null ? null : redact(fields.method),
-      direction: fields.direction,
-      verdict: fields.verdict,
-      latency_ms: Math.round(Math.max(0, fields.latencyMs) * 1000) / 1000,
-      fingerprint: sha256(fields.payload),
-      prev_sha256: this.lastHash,
-    };
-    if (fields.reason !== undefined) row.reason = redact(fields.reason);
-    if (this.cfg.fullContent && fields.raw !== undefined) {
-      row.content = redact(this.scrubKeys(fields.raw));
+    mkdirSync(dirname(this.cfg.path), { recursive: true, mode: 0o700 });
+    const release = this.acquireLock();
+    try {
+      this.rotateIfNeeded();
+      const row: LogRow = {
+        ts: new Date().toISOString(),
+        server: fields.server,
+        tool: fields.tool === null ? null : redact(fields.tool),
+        method: fields.method === null ? null : redact(fields.method),
+        direction: fields.direction,
+        verdict: fields.verdict,
+        latency_ms: Math.round(Math.max(0, fields.latencyMs) * 1000) / 1000,
+        fingerprint: sha256(fields.payload),
+        prev_sha256: this.readLastLineHash(),
+      };
+      if (fields.reason !== undefined) row.reason = redact(fields.reason);
+      if (this.cfg.fullContent && fields.raw !== undefined) {
+        row.content = redact(this.scrubKeys(fields.raw));
+      }
+      this.writeRow(row);
+    } finally {
+      release();
     }
-    this.writeRow(row);
   }
 
-  // Arguments under a configured key are replaced before the line is written,
-  // so full-content logging can never store one verbatim.
+  // Every string in the message is redacted after parsing, and a configured
+  // argument key is replaced outright, so full-content logging can never
+  // store a secret verbatim even when it is nested.
   private scrubKeys(raw: string): string {
-    if (this.cfg.redactKeys.length === 0) return raw;
     try {
-      const msg = JSON.parse(raw) as unknown;
-      if (msg === null || typeof msg !== "object" || Array.isArray(msg)) return raw;
-      const params = (msg as Record<string, unknown>).params;
-      if (params === null || typeof params !== "object" || Array.isArray(params)) return raw;
-      const args = (params as Record<string, unknown>).arguments;
-      if (args === null || typeof args !== "object" || Array.isArray(args)) return raw;
-      const a = args as Record<string, unknown>;
-      for (const key of this.cfg.redactKeys) {
-        if (key in a) a[key] = "[REDACTED]";
-      }
-      return JSON.stringify(msg);
+      return JSON.stringify(this.redactDeep(JSON.parse(raw) as unknown));
     } catch {
       return raw; // not JSON; the secret regex still runs on the raw text
     }
   }
 
-  private ensureOpen(): void {
-    if (this.opened) return;
-    mkdirSync(dirname(this.cfg.path), { recursive: true, mode: 0o700 });
-    const existed = existsSync(this.cfg.path);
-    const fd = openSync(this.cfg.path, "a", 0o600);
-    closeSync(fd);
-    if (existed) this.lastHash = this.lastRowHash();
-    this.opened = true;
-  }
-
-  private lastRowHash(): string | null {
-    try {
-      const lines = readFileSync(this.cfg.path, "utf8")
-        .split("\n")
-        .filter((l) => l.trim().length > 0);
-      const last = lines[lines.length - 1];
-      return last === undefined ? null : sha256(last);
-    } catch {
-      return null;
+  private redactDeep(v: unknown): unknown {
+    if (typeof v === "string") return redact(v);
+    if (Array.isArray(v)) return v.map((e) => this.redactDeep(e));
+    if (v !== null && typeof v === "object") {
+      const out: Record<string, unknown> = {};
+      for (const [k, e] of Object.entries(v as Record<string, unknown>)) {
+        out[redact(k)] = this.cfg.redactKeys.includes(k) ? "[REDACTED]" : this.redactDeep(e);
+      }
+      return out;
     }
+    return v;
   }
 
   private writeRow(row: LogRow): void {
     const line = JSON.stringify(row);
-    this.rotateIfNeeded(line.length + 1);
     const fd = openSync(this.cfg.path, "a", 0o600);
     try {
       writeSync(fd, line + "\n");
     } finally {
       closeSync(fd);
     }
-    this.lastHash = sha256(line);
+    this.writeAnchor("append", sha256(line));
   }
 
   // Rotation never drops a line silently: the new file opens with a rotation
-  // row that links back to the last hash of the file it replaced.
-  private rotateIfNeeded(incomingBytes: number): void {
+  // row that links back to the last hash of the file it replaced. The rotation
+  // file gets a timestamped, never-overwritten name.
+  private rotateIfNeeded(): void {
     let size = 0;
     try {
       size = statSync(this.cfg.path).size;
     } catch {
       return;
     }
-    if (size === 0 || size + incomingBytes <= this.cfg.maxBytes) return;
+    if (size === 0 || size < this.cfg.maxBytes) return;
 
-    // A never-overwritten name: an earlier rotation file is never destroyed by
-    // the next one, so no line leaves the record without a rotation row.
     let rotated = `${this.cfg.path}.${Date.now()}`;
     for (let n = 1; existsSync(rotated); n++) rotated = `${this.cfg.path}.${Date.now()}.${n}`;
+    const previousHash = this.readLastLineHash();
+    const previousAnchor = this.readAnchorFile();
     renameSync(this.cfg.path, rotated);
+    // The archived file carries its own anchor so a reviewer can verify it
+    // after it has left the live path.
+    if (previousAnchor !== null) {
+      writeFileSync(`${rotated}.anchor`, JSON.stringify(previousAnchor), { mode: 0o600 });
+    }
 
     const rotationRow: LogRow = {
       ts: new Date().toISOString(),
@@ -193,7 +206,7 @@ export class AuditLog {
       verdict: "rotation",
       latency_ms: 0,
       fingerprint: sha256("rotation"),
-      prev_sha256: this.lastHash,
+      prev_sha256: previousHash,
       reason: `rotated ${size} bytes to ${basename(rotated)}`,
     };
     const line = JSON.stringify(rotationRow);
@@ -203,8 +216,94 @@ export class AuditLog {
     } finally {
       closeSync(fd);
     }
-    this.lastHash = sha256(line);
+    // The anchor starts a fresh count for the new file.
+    this.writeAnchor("reset", sha256(line));
   }
+
+  private readAnchorFile(): Anchor | null {
+    try {
+      return JSON.parse(readFileSync(this.anchorPath, "utf8")) as Anchor;
+    } catch {
+      return null;
+    }
+  }
+
+  private writeAnchor(mode: "append" | "reset", lastSha: string): void {
+    let rows = 0;
+    if (mode === "append") {
+      rows = this.readAnchorFile()?.rows ?? 0;
+    }
+    writeFileSync(this.anchorPath, JSON.stringify({ rows: mode === "append" ? rows + 1 : 1, last_sha256: lastSha }), {
+      mode: 0o600,
+    });
+  }
+
+  private acquireLock(): () => void {
+    const lockPath = `${this.cfg.path}.lock`;
+    const deadline = Date.now() + LOCK_TIMEOUT_MS;
+    while (true) {
+      try {
+        const fd = openSync(lockPath, "wx", 0o600);
+        closeSync(fd);
+        return () => {
+          try {
+            unlinkSync(lockPath);
+          } catch {
+            /* already gone */
+          }
+        };
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+        try {
+          if (Date.now() - statSync(lockPath).mtimeMs > STALE_LOCK_MS) {
+            unlinkSync(lockPath);
+            continue;
+          }
+        } catch {
+          continue; // the holder released between the open and the stat
+        }
+        if (Date.now() > deadline) throw new Error(`audit log lock timeout: ${lockPath}`);
+        sleepSync(5);
+      }
+    }
+  }
+
+  // The last complete line's hash, read under the writer lock so a concurrent
+  // writer's row is always seen.
+  private readLastLineHash(): string | null {
+    let size = 0;
+    try {
+      size = statSync(this.cfg.path).size;
+    } catch {
+      return null;
+    }
+    if (size === 0) return null;
+
+    const fd = openSync(this.cfg.path, "r");
+    try {
+      let chunk = 8192;
+      while (true) {
+        const len = Math.min(chunk, size);
+        const buf = Buffer.alloc(len);
+        readSync(fd, buf, 0, len, size - len);
+        const text = buf.toString("utf8");
+        const lines = text.split("\n").filter((l) => l.trim().length > 0);
+        if (lines.length > 0 && (len === size || text.includes("\n"))) {
+          const last = lines[lines.length - 1]!;
+          return sha256(last);
+        }
+        if (len === size) return null;
+        chunk *= 4;
+      }
+    } finally {
+      closeSync(fd);
+    }
+  }
+}
+
+export interface Anchor {
+  rows?: number;
+  last_sha256?: string;
 }
 
 export interface VerifyResult {
@@ -221,13 +320,22 @@ export function readLogLines(path: string): string[] {
   }
 }
 
+export function readAnchor(path: string): Anchor | null {
+  try {
+    return JSON.parse(readFileSync(`${path}.anchor`, "utf8")) as Anchor;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Recomputes the hash chain. A first row that is not a rotation row and points
- * at a predecessor means rows were removed from the front; a row whose
- * `prev_sha256` does not match the line before it means a row was inserted or
- * removed mid-file.
+ * Recomputes the hash chain and checks the tail against the anchor. A first
+ * row that is not a rotation row and points at a predecessor means rows were
+ * removed from the front; a row whose `prev_sha256` does not match the line
+ * before it means a row was inserted or removed mid-file; a row count or last
+ * hash that differs from the anchor means the tail was truncated or extended.
  */
-export function verifyLog(lines: string[]): VerifyResult {
+export function verifyLog(lines: string[], anchor: Anchor | null): VerifyResult {
   const clean = lines.filter((l) => l.trim().length > 0);
   for (let i = 0; i < clean.length; i++) {
     const line = clean[i]!;
@@ -246,6 +354,17 @@ export function verifyLog(lines: string[]): VerifyResult {
     if (row.prev_sha256 !== sha256(clean[i - 1]!)) {
       return { ok: false, rows: clean.length, error: `row ${i + 1} does not link to row ${i} (inserted or removed)` };
     }
+  }
+
+  if (anchor === null) {
+    return { ok: false, rows: clean.length, error: "anchor missing; the tail cannot be proven" };
+  }
+  if (anchor.rows !== clean.length) {
+    return { ok: false, rows: clean.length, error: `row count ${clean.length} differs from the anchor's ${anchor.rows} (tail removed or appended)` };
+  }
+  const last = clean[clean.length - 1];
+  if (last === undefined || sha256(last) !== anchor.last_sha256) {
+    return { ok: false, rows: clean.length, error: "last row does not match the anchor (tail removed or appended)" };
   }
   return { ok: true, rows: clean.length };
 }

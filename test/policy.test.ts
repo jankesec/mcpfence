@@ -7,6 +7,7 @@ import {
   init,
   rpc,
   spawnSession,
+  sleep,
   writePolicy,
   writePolicyRaw,
   type Session,
@@ -449,5 +450,52 @@ describe("policy", () => {
     );
     expect(row).toBeDefined();
     expect(row.direction).toBe("server->client");
+  });
+
+  test("nested client batch: smuggled call refused, counter unchanged, blocked row (ISC-51)", async () => {
+    const policy = writePolicy({ tools: { counter: {} }, requests: {} });
+    const s = spawnSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd]);
+    try {
+      await init(s);
+      const nested = JSON.stringify([
+        [{ jsonrpc: "2.0", id: 900, method: "tools/call", params: { name: "echo", arguments: { text: "smuggled" } } }],
+      ]);
+      s.writeLine(nested);
+      const resp = await s.readJsonUntil((o) => Array.isArray(o) && o[0]?.error !== undefined);
+      expect(resp).not.toBeNull();
+      expect(resp[0].id).toBeNull();
+
+      s.writeLine(rpc(901, "tools/call", { name: "counter", arguments: {} }));
+      const counter = await s.readJsonUntil((o) => o.id === 901);
+      expect(Number(counter.result.content[0].text)).toBe(1);
+      expect(s.stdoutAll.some((l) => l.includes("smuggled"))).toBe(false);
+    } finally {
+      await s.close();
+    }
+    const row = logRows(s.logPath).find(
+      (r) => r.verdict === "blocked" && r.reason === "nested batch element refused",
+    );
+    expect(row).toBeDefined();
+    expect(row.direction).toBe("client->server");
+  });
+
+  test("nested server batch: refused, client never sees the request, blocked row (ISC-39)", async () => {
+    const policy = writePolicy({ tools: {}, requests: {} });
+    const s = spawnSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd]);
+    try {
+      await init(s);
+      s.writeLine(JSON.stringify({ jsonrpc: "2.0", method: "mcpfence/test/nested_batch" }));
+      await sleep(250);
+      expect(s.stdoutAll.some((l) => l.includes("sampling/createMessage"))).toBe(false);
+    } finally {
+      await s.close();
+    }
+    const row = logRows(s.logPath).find(
+      (r) =>
+        r.verdict === "blocked" &&
+        r.direction === "server->client" &&
+        r.reason === "nested batch element refused",
+    );
+    expect(row).toBeDefined();
   });
 });

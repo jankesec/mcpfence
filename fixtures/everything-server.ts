@@ -60,6 +60,16 @@ function emitBatch(): void {
   );
 }
 
+function emitNestedBatch(): void {
+  const id = `nb-${++samplingSeq}`;
+  pending.set(id, "sampling");
+  process.stdout.write(
+    JSON.stringify([
+      [{ jsonrpc: "2.0", id, method: "sampling/createMessage", params: { messages: [], maxTokens: 16 } }],
+    ]) + "\n",
+  );
+}
+
 function emitCustom(): void {
   const id = `u-${++samplingSeq}`;
   pending.set(id, "unknown");
@@ -151,6 +161,9 @@ async function handleMessage(msg: any): Promise<void> {
       break;
     case "mcpfence/test/sampling_batch":
       emitBatch();
+      break;
+    case "mcpfence/test/nested_batch":
+      emitNestedBatch();
       break;
     case "mcpfence/test/custom_request":
       emitCustom();

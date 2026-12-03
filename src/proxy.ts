@@ -18,7 +18,7 @@ interface LineAction {
   toChild: string[];
   toClient: string[];
   malformed: boolean;
-  deniedMethods: string[];
+  deniedMethods: (string | null)[];
 }
 
 type ClientElemAction =
@@ -169,7 +169,10 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
           verdict: "blocked",
           latencyMs: 0,
           payload: line,
-          reason: `server->client request "${method}" is denied by policy`,
+          reason:
+            method === null
+              ? "nested batch element refused"
+              : `server->client request "${method}" is denied by policy`,
           raw: line,
         });
       }
@@ -288,6 +291,19 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
     const slots: BatchSlot[] = [];
     let remaining = 0;
     for (const elem of arr) {
+      if (Array.isArray(elem)) {
+        // JSON-RPC has no nested batches. Refusing the element (fail closed)
+        // is the only shape that cannot smuggle a call past the policy.
+        slots.push({
+          kind: "refused",
+          response: {
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32600, message: "mcpfence: nested batches are not allowed; element refused" },
+          },
+        });
+        continue;
+      }
       const action = classifyClientElem(elem, policy);
       if (action.kind === "refuse") {
         slots.push({ kind: "refused", response: JSON.parse(action.response) });
@@ -311,8 +327,22 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
     // decision for each tools/call element (one row per call, never per batch).
     for (const elem of arr) {
       const t0 = performance.now();
-      const action = classifyClientElem(elem, policy);
       const payload = JSON.stringify(elem);
+      if (Array.isArray(elem)) {
+        logRow({
+          server: serverName,
+          tool: null,
+          method: null,
+          direction: "client->server",
+          verdict: "blocked",
+          latencyMs: performance.now() - t0,
+          payload,
+          reason: "nested batch element refused",
+          raw: payload,
+        });
+        continue;
+      }
+      const action = classifyClientElem(elem, policy);
       if (action.kind === "forward") {
         await writeChild(child, payload);
         if (methodOf(elem) === "tools/call") {
@@ -550,8 +580,20 @@ function classifyServerLine(line: string, policy: Policy | null): LineAction {
   if (Array.isArray(msg)) {
     const allowed: unknown[] = [];
     const denials: string[] = [];
-    const deniedMethods: string[] = [];
+    const deniedMethods: (string | null)[] = [];
     for (const elem of msg) {
+      if (Array.isArray(elem)) {
+        // A hostile server can emit a nested batch too; refuse the element.
+        denials.push(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: -32600, message: "mcpfence: nested batches are not allowed; element refused" },
+          }),
+        );
+        deniedMethods.push(null);
+        continue;
+      }
       const action = classifyServerElem(elem, policy);
       if (action.kind === "deny") {
         denials.push(action.response);
