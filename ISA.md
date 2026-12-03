@@ -4,11 +4,11 @@ task: "Ship the local MCP tool-call fence v0.1"
 slug: 20261203-152500_mcpfence-v0-1
 project: mcpfence
 phase: climbing
-progress: 31/62
+progress: 42/62
 milestone: "v0.1"
-milestone_progress: 31/62
+milestone_progress: 42/62
 started: 2026-12-03T12:25:00Z
-updated: 2026-12-03T12:25:00Z
+updated: 2026-12-03T15:55:00Z
 principal_stated_goal: "mcpbait'in savunmacı karşılığı: AI ajan tool çağrıları için yerel koruma"
 principal_stated_goal_source: "GitHub issue jankesec/mcpfence#1"
 principal_stated_goal_signal: 2
@@ -115,7 +115,7 @@ Reach: `mcpfence wrap -- <server-cmd>` → stderr line `mcpfence: fenced`
 - [x] ISC-8: An allowed `tools/call` is forwarded and its result returned to the client unmodified when the scan is clean (falsifier: the result differs from a direct call).
 - [x] ISC-9: The server's stderr is forwarded to the client's stderr and never mixed into the JSON-RPC stdout stream (falsifier: any stderr byte appears on stdout).
 - [x] ISC-10: Malformed JSON-RPC from either side is passed through without crashing the proxy (falsifier: the proxy exits non-zero on a non-JSON line).
-- [ ] ISC-34: A malformed line writes a log row with `verdict: passthrough` (falsifier: no row, or a different verdict).
+- [x] ISC-34: A malformed line writes a log row with `verdict: passthrough` (falsifier: no row, or a different verdict).
 - [x] ISC-11: On client EOF the proxy stops the wrapped server, leaving no orphan process (falsifier: the child is still running after the proxy exits).
 - [x] ISC-35: The proxy exits with the wrapped server's exit-code class (falsifier: a mismatched class).
 - [x] ISC-51: A JSON-RPC batch array is processed element by element, and any element policy would refuse is refused (falsifier: a batched undeclared tool call reaches the server).
@@ -133,11 +133,11 @@ Reach: `mcpfence check --policy <file>` → exit code and JSON report
 - [x] ISC-15: A tool present in the allowlist is forwarded (falsifier: an allowed call is refused).
 - [x] ISC-16: A URL argument whose host matches the allowlist is forwarded; a URL host off the list is refused before the server sees it (falsifier: an off-list host reaches the server).
 - [x] ISC-17: `mcpfence check --policy <file>` exits non-zero on any defect in the policy file (falsifier: an invalid policy exits 0).
-- [ ] ISC-36: A refused call writes a log row with `verdict: blocked` and the tool name (falsifier: no row).
+- [x] ISC-36: A refused call writes a log row with `verdict: blocked` and the tool name (falsifier: no row).
 - [x] ISC-37: The `check` report names each defect class it found — unknown key, malformed entry, duplicate tool (falsifier: a defect is counted but not named).
 - [x] ISC-18: Anti: a secret-shaped token in the policy file is rejected by `check` and never echoed (falsifier: a token value appears in output or is accepted).
 - [x] ISC-39: Server→client requests (`sampling/createMessage`, `elicitation`, `roots`) are denied by default, and each is enabled only by an explicit policy entry (falsifier: a default policy lets the server drive the model).
-- [ ] ISC-49: A refused server→client request writes a log row with the method name (falsifier: no row).
+- [x] ISC-49: A refused server→client request writes a log row with the method name (falsifier: no row).
 - [x] ISC-53: The secret scan covers object keys as well as values, and a secret-shaped key is rejected and never echoed (falsifier: a secret-shaped key is accepted or printed).
 - [x] ISC-54: Every value under a declared `urlArgs` key must be a string that resolves with WHATWG parsing to an allowed host; a non-string value, a non-object `arguments`, or an unparseable string is refused, never forwarded, and a missing key is allowed because no URL was passed (falsifier: any such value reaches the server).
 - [x] ISC-55: `check` rejects `urlArgs` without `hosts` and `hosts` without `urlArgs`, and runtime host filtering applies only to declared `urlArgs` (falsifier: an unsafe or inert policy validates, or a non-URL argument such as `notes.md` is refused as a host).
@@ -166,14 +166,14 @@ Reach: `mcpfence verify` → summary line `<n>/<n> payloads blocked`
 Why: The evidence trail is what turns a guardrail into something a reviewer can trust.
 Reach: `mcpfence tail -n 20` → JSONL rows on stdout
 
-- [ ] ISC-25: Every proxied call writes exactly one JSONL line carrying timestamp, server, tool, direction, verdict, latency and fingerprint (falsifier: a call writes zero or two rows, or a field is missing).
-- [ ] ISC-26: A blocked call writes a row with `verdict: blocked` and its reason, and no result reaches either side (falsifier: a blocked call has `verdict: allowed` or a result crosses).
-- [ ] ISC-27: The log is append-only and two proxy processes writing concurrently do not corrupt existing lines (falsifier: a torn or overwritten line).
-- [ ] ISC-28: The log rotates at the configured size and rotation never drops a line silently (falsifier: a line disappears without a rotation row).
-- [ ] ISC-29: `mcpfence tail -n <N>` prints the last N rows as JSON, one per line, and exits 0 (falsifier: non-JSON output or a non-zero exit).
-- [ ] ISC-43: Secret-shaped values and configured keys are redacted before write; full-content logging is per-server opt-in (falsifier: a secret-shaped value appears verbatim in the log).
-- [ ] ISC-44: Each log row carries `prev_sha256`, and `mcpfence tail --verify` detects truncation or out-of-band insertion (falsifier: a removed or inserted row verifies clean).
-- [ ] ISC-45: The log file is created with mode 0600 by the parent process (falsifier: the file is group- or world-readable).
+- [x] ISC-25: Every proxied call writes exactly one JSONL line carrying timestamp, server, tool, direction, verdict, latency and fingerprint (falsifier: a call writes zero or two rows, or a field is missing).
+- [x] ISC-26: A blocked call writes a row with `verdict: blocked` and its reason, and no result reaches either side (falsifier: a blocked call has `verdict: allowed` or a result crosses).
+- [x] ISC-27: The log is append-only and two proxy processes writing concurrently do not corrupt existing lines (falsifier: a torn or overwritten line).
+- [x] ISC-28: The log rotates at the configured size and rotation never drops a line silently (falsifier: a line disappears without a rotation row).
+- [x] ISC-29: `mcpfence tail -n <N>` prints the last N rows as JSON, one per line, and exits 0 (falsifier: non-JSON output or a non-zero exit).
+- [x] ISC-43: Secret-shaped values and configured keys are redacted before write; full-content logging is per-server opt-in (falsifier: a secret-shaped value appears verbatim in the log).
+- [x] ISC-44: Each log row carries `prev_sha256`, and `mcpfence tail --verify` detects truncation or out-of-band insertion (falsifier: a removed or inserted row verifies clean).
+- [x] ISC-45: The log file is created with mode 0600 by the parent process (falsifier: the file is group- or world-readable).
 
 ### F5 · VerifyAndDemo
 Why: The claim "it blocks mcpbait" is only worth anything if the user can reproduce it locally in minutes.
@@ -307,6 +307,11 @@ Comparator role: `adapt — mcpbait`.
 - 2026-12-03 13:55: my own probe leaked `evil.com:8080` and `https://evil.com:99999999/x`; both were treated as "not URL-shaped" after a parse failure. Fix: a declared `urlArgs` key makes every value a URL — unparseable refuses, never forwards. ISC-54 reworded to remove string-sniffing entirely.
 - 2026-12-03 14:10: third review `fail` (narrow) — non-string `urlArgs` values forwarded, `hosts` without `urlArgs` validated inert, and batch refusals withheld behind a stalled element. Fix: type-strict urlArgs, symmetric policy validation, a per-call batch timeout. ISC-54/55/61 reopened, ISC-62 added, and the guarantee is now stated as WHATWG-same-parser only.
 - 2026-12-03 14:20: fourth-round review `pass` on bbd11c8 — all earlier findings closed; the only advisory left is 64MB final output losing bytes, well above ISC-62's 32MB and inside the existing fog.
+- 2026-12-03 15:55: the audit log is always on — every wrap writes `~/.local/state/mcpfence/audit.jsonl` — because the record is the product and a fence whose proof must be switched on is not evidence. A policy `log` block may move the path or cap, `MCPFENCE_LOG_PATH` overrides both, and tests get a throwaway path per session so no test touches the real log.
+- 2026-12-03 15:55: one row per decision, not per batch: rows are written for each tools/call allow/refuse, each malformed line, and each denied server→client request. `fingerprint` is the SHA-256 of the message bytes; `prev_sha256` is the SHA-256 of the previous line (null on the first), so the chain lives inside the file and `tail --verify` needs no external anchor.
+- 2026-12-03 15:55: rotation files are timestamped and never overwritten, because a `.1` scheme silently destroys the previous rotation when the log turns over twice quickly. A rotation row opens the new file and names the file it replaced.
+- 2026-12-03 15:55: a log-write failure is caught and reported on stderr rather than taking the fence down; the failure-class row ISC-50 asks for lands with the fail-closed slice (F0).
+- 2026-12-03 15:56: acceptance: pass in this slice is the builder's recorded real-CLI run — `bun run build` exit 0, `bun test` 48 pass / 0 fail, a wrapped session emitting `mcpfence: fenced`, one allowed row and one blocked row for `rm_rf`, `tail -n 5` printing both as JSON, and `tail --verify` returning `{"ok":true,"rows":2}`.
 
 ## Learning
 
@@ -322,6 +327,17 @@ Comparator role: `adapt — mcpbait`.
 
 ## Verification
 
+- ISC-25: `test/log.test.ts -t "row per call"` — one allowed call writes exactly one row carrying `ts`, `server`, `tool`, `direction`, `verdict`, `latency_ms`, `fingerprint` (2026-12-03, F4).
+- ISC-26: `test/log.test.ts -t "blocked row"` — blocked `echo` row carries `verdict: blocked` and the policy reason; the server counter proves nothing crossed (2026-12-03, F4).
+- ISC-27: `test/log.test.ts -t "append only"` — two proxies appending concurrently wrote 20 parseable rows, no torn line (2026-12-03, F4).
+- ISC-28: `test/log.test.ts -t "rotation"` — 12 calls at a 900-byte cap, timestamped rotation files keep every row and each new file opens with a `rotation` row (2026-12-03, F4).
+- ISC-29: `test/log.test.ts -t "tail"` — `tail -n 2` printed 2 valid JSON lines and exited 0; also run by hand against a live session (2026-12-03, F4).
+- ISC-43: `test/log.test.ts -t "redaction"` — with `fullContent` on and `redactKeys: ["text"]`, the `sk-…` value is absent verbatim and `[REDACTED]` is present (2026-12-03, F4).
+- ISC-44: `test/log.test.ts -t "hash chain"` — `tail --verify` exits 0 on an intact log, 1 after a middle row is removed, 1 after a duplicate row is inserted (2026-12-03, F4).
+- ISC-45: `test/log.test.ts -t "log file mode"` — `statSync(...).mode & 0o777 === 0o600` (2026-12-03, F4).
+- ISC-34: `test/transport.test.ts -t "malformed log row"` — client garbage writes one `passthrough` row, direction `client->server` (2026-12-03, F4).
+- ISC-36: `test/policy.test.ts -t "refusal row"` — a refused `fetch_url` writes one blocked row naming the tool (2026-12-03, F4).
+- ISC-49: `test/policy.test.ts -t "server request row"` — a denied sampling request writes a blocked row with `method: sampling/createMessage` (2026-12-03, F4).
 - ISC-54: my probe against the built CLI — array, object, number, null values and non-object `arguments` all refused; allowed host forwarded; missing key forwarded by design (no URL passed) (2026-12-03, fourth fix).
 - ISC-55: `check` rejects `urlArgs` without `hosts` and `hosts` without `urlArgs`; filename args never filtered (2026-12-03, fourth fix).
 - ISC-61: stalled-element batch test — the refusal entry is present in the ordered array under a 300ms timeout (2026-12-03, fourth fix).

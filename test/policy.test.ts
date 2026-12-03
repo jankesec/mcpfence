@@ -1,5 +1,23 @@
 import { describe, expect, test } from "bun:test";
-import { cliCmd, fixtureCmd, withSession, init, rpc, writePolicy, writePolicyRaw, type Session } from "./helpers";
+import { readFileSync } from "node:fs";
+import {
+  cliCmd,
+  fixtureCmd,
+  withSession,
+  init,
+  rpc,
+  spawnSession,
+  writePolicy,
+  writePolicyRaw,
+  type Session,
+} from "./helpers";
+
+function logRows(path: string): any[] {
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .filter((l) => l.trim().length > 0)
+    .map((l) => JSON.parse(l));
+}
 
 function check(policyPath: string) {
   return Bun.spawnSync([...cliCmd(), "check", "--policy", policyPath], { stdout: "pipe", stderr: "pipe" });
@@ -397,5 +415,39 @@ describe("policy", () => {
       expect(roots).not.toBeNull();
       expect(s.stdoutAll.some((l) => l.includes("sampling/createMessage") || l.includes("roots/list"))).toBe(false);
     });
+  });
+
+  test("refusal row: a refused call writes a blocked row with the tool name (ISC-36)", async () => {
+    const policy = writePolicy({ tools: { counter: {} }, requests: {} });
+    const s = spawnSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd]);
+    try {
+      await init(s);
+      s.writeLine(rpc(50, "tools/call", { name: "fetch_url", arguments: {} }));
+      const refused = await s.readJsonUntil((o) => o.id === 50);
+      expect(refused.error).toBeDefined();
+    } finally {
+      await s.close();
+    }
+    const blocked = logRows(s.logPath).filter((r) => r.verdict === "blocked");
+    expect(blocked.length).toBe(1);
+    expect(blocked[0].tool).toBe("fetch_url");
+  });
+
+  test("server request row: a denied sampling request writes a row with its method (ISC-49)", async () => {
+    const policy = writePolicy({ tools: {}, requests: {} });
+    const s = spawnSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd]);
+    try {
+      await init(s);
+      s.writeLine(JSON.stringify({ jsonrpc: "2.0", method: "mcpfence/test/sampling" }));
+      const denied = await s.readStderrUntil((l) => l.includes("sampling denied"));
+      expect(denied).not.toBeNull();
+    } finally {
+      await s.close();
+    }
+    const row = logRows(s.logPath).find(
+      (r) => r.verdict === "blocked" && r.method === "sampling/createMessage",
+    );
+    expect(row).toBeDefined();
+    expect(row.direction).toBe("server->client");
   });
 });

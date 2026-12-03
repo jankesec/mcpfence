@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import {
   cliCmd,
   fixtureCmd,
@@ -280,5 +281,24 @@ describe("transport", () => {
       }
       await proc.exited;
     }
+  });
+
+  test("malformed log row: client garbage writes a passthrough row (ISC-34)", async () => {
+    const s = spawnSession([...cliCmd(), "wrap", "--", ...fixtureCmd]);
+    try {
+      await init(s);
+      s.writeRaw("NOT_JSON_<<<client garbage>>>\n");
+      await sleep(150);
+    } finally {
+      await s.close();
+    }
+    const rows = readFileSync(s.logPath, "utf8")
+      .split("\n")
+      .filter((l) => l.trim().length > 0)
+      .map((l) => JSON.parse(l)) as any[];
+    const passthrough = rows.filter((r) => r.verdict === "passthrough");
+    expect(passthrough.length).toBe(1);
+    expect(passthrough[0].direction).toBe("client->server");
+    expect(String(passthrough[0].reason)).toContain("malformed");
   });
 });

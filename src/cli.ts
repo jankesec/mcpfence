@@ -1,5 +1,6 @@
 import { runProxy } from "./proxy";
 import { loadPolicyFile, type Policy } from "./policy";
+import { defaultLogPath, readLogLines, verifyLog } from "./audit";
 import { version, gitSha } from "./version";
 
 const HELP = `mcpfence — local MCP tool-call fence
@@ -7,6 +8,7 @@ const HELP = `mcpfence — local MCP tool-call fence
 Usage:
   mcpfence wrap [--policy <file>] -- <server command...>
   mcpfence check --policy <file>
+  mcpfence tail [-n <N>] [--log <file>] [--verify]
   mcpfence --version
 `;
 
@@ -26,6 +28,26 @@ function runCheck(args: string[]): number {
   const report = { ok: defects.length === 0, defects };
   process.stdout.write(JSON.stringify(report) + "\n");
   return defects.length === 0 ? 0 : 1;
+}
+
+function runTail(args: string[]): number {
+  const raw = optionValue(args, "-n") ?? optionValue(args, "--lines") ?? "20";
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isFinite(n) || n <= 0) {
+    process.stderr.write(`mcpfence: tail requires a positive -n <N>\n`);
+    return 2;
+  }
+  const logPath = optionValue(args, "--log") ?? defaultLogPath();
+  const lines = readLogLines(logPath).filter((l) => l.trim().length > 0);
+
+  if (args.includes("--verify")) {
+    const result = verifyLog(lines);
+    process.stdout.write(JSON.stringify(result) + "\n");
+    return result.ok ? 0 : 1;
+  }
+
+  for (const line of lines.slice(-n)) process.stdout.write(line + "\n");
+  return 0;
 }
 
 async function runWrap(args: string[]): Promise<number> {
@@ -72,6 +94,7 @@ function dispatch(argv: string[]): number | Promise<number> {
     return 0;
   }
   if (cmd === "check") return runCheck(args.slice(1));
+  if (cmd === "tail") return runTail(args.slice(1));
   if (cmd === "wrap") return runWrap(args.slice(1));
 
   process.stderr.write(`mcpfence: unknown command "${cmd}"\n\n${HELP}`);

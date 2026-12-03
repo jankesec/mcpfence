@@ -75,6 +75,7 @@ type Waiter = { resolve: (line: string | null) => void };
 
 export class Session {
   proc: Child;
+  logPath: string;
   stdoutAll: string[] = [];
   stderrAll: string[] = [];
   private stdoutPending: string[] = [];
@@ -85,8 +86,9 @@ export class Session {
   private stderrClosed = false;
   private decoder = new TextDecoder();
 
-  constructor(proc: Child) {
+  constructor(proc: Child, logPath: string) {
     this.proc = proc;
+    this.logPath = logPath;
     void this.forward(proc.stdout, "stdout");
     void this.forward(proc.stderr, "stderr");
   }
@@ -225,9 +227,21 @@ export class Session {
   }
 }
 
-export function spawnSession(cmd: string[]): Session {
-  const proc = Bun.spawn(cmd, { stdin: "pipe", stdout: "pipe", stderr: "pipe", cwd: root }) as Child;
-  return new Session(proc);
+// Every spawned proxy writes to its own throwaway log unless a test names one,
+// so a test run never touches the principal's real audit log.
+export function spawnSession(cmd: string[], opts: { logPath?: string } = {}): Session {
+  const logPath =
+    opts.logPath ??
+    process.env.MCPFENCE_LOG_PATH ??
+    join(mkdtempSync(join(tmpdir(), "mcpfence-log-")), "audit.jsonl");
+  const proc = Bun.spawn(cmd, {
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+    cwd: root,
+    env: { ...process.env, MCPFENCE_LOG_PATH: logPath },
+  }) as Child;
+  return new Session(proc, logPath);
 }
 
 export async function withSession(cmd: string[], body: (s: Session) => Promise<void>): Promise<void> {

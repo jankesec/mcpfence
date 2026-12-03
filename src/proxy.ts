@@ -1,4 +1,6 @@
 import type { Subprocess, FileSink } from "bun";
+import { basename } from "node:path";
+import { AuditLog } from "./audit";
 import type { Policy } from "./policy";
 
 type Child = Subprocess & {
@@ -15,6 +17,8 @@ const CODE_NO_POLICY = -32004;
 interface LineAction {
   toChild: string[];
   toClient: string[];
+  malformed: boolean;
+  deniedMethods: string[];
 }
 
 type ClientElemAction =
@@ -22,7 +26,7 @@ type ClientElemAction =
   | { kind: "refuse"; response: string }
   | { kind: "drop" }; // id-less tools/call: refuse without responding
 
-type ServerElemAction = { kind: "forward" } | { kind: "deny"; response: string };
+type ServerElemAction = { kind: "forward" } | { kind: "deny"; response: string; method: string };
 
 interface BatchSlot {
   kind: "allowed" | "refused";
@@ -62,6 +66,24 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
   } catch (err) {
     throw new Error(`cannot spawn ${opts.cmd[0]}: ${(err as Error).message}`);
   }
+
+  const serverName = serverIdentity(opts.cmd);
+  const audit = new AuditLog({
+    path: opts.policy?.log.path,
+    maxBytes: opts.policy?.log.maxBytes,
+    fullContent: opts.policy?.log.fullContent,
+    redactKeys: opts.policy?.log.redactKeys,
+  });
+
+  // The log is the product's proof, but a log failure must never take the
+  // fence down: say it on stderr and keep fenced traffic flowing.
+  const logRow = (fields: Parameters<AuditLog["append"]>[0]): void => {
+    try {
+      audit.append(fields);
+    } catch (err) {
+      process.stderr.write(`mcpfence: log write failed: ${(err as Error).message}\n`);
+    }
+  };
 
   process.stderr.write("mcpfence: fenced\n");
 
@@ -125,6 +147,32 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
         }
       }
       const action = classifyServerLine(line, opts.policy);
+      if (action.malformed) {
+        logRow({
+          server: serverName,
+          tool: null,
+          method: null,
+          direction: "server->client",
+          verdict: "passthrough",
+          latencyMs: 0,
+          payload: line,
+          reason: "malformed JSON from server",
+          raw: line,
+        });
+      }
+      for (const method of action.deniedMethods) {
+        logRow({
+          server: serverName,
+          tool: null,
+          method,
+          direction: "server->client",
+          verdict: "blocked",
+          latencyMs: 0,
+          payload: line,
+          reason: `server->client request "${method}" is denied by policy`,
+          raw: line,
+        });
+      }
       for (const l of action.toClient) process.stdout.write(l + "\n");
       for (const l of action.toChild) await writeChild(child, l);
     }
@@ -132,10 +180,22 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
 
   const clientLoop = (async () => {
     for await (const line of readClientLines(exited)) {
+      const t0 = performance.now();
       let msg: unknown;
       try {
         msg = JSON.parse(line);
       } catch {
+        logRow({
+          server: serverName,
+          tool: null,
+          method: null,
+          direction: "client->server",
+          verdict: "passthrough",
+          latencyMs: performance.now() - t0,
+          payload: line,
+          reason: "malformed JSON from client",
+          raw: line,
+        });
         await writeChild(child, line); // not JSON: pass through
         continue;
       }
@@ -144,9 +204,47 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
         continue;
       }
       const action = classifyClientElem(msg, opts.policy);
-      if (action.kind === "forward") await writeChild(child, line);
-      else if (action.kind === "refuse") process.stdout.write(action.response + "\n");
-      // "drop": refused id-less tools/call, no response
+      if (action.kind === "forward") {
+        await writeChild(child, line);
+        if (methodOf(msg) === "tools/call") {
+          logRow({
+            server: serverName,
+            tool: toolName(msg),
+            method: "tools/call",
+            direction: "client->server",
+            verdict: "allowed",
+            latencyMs: performance.now() - t0,
+            payload: line,
+            raw: line,
+          });
+        }
+      } else if (action.kind === "refuse") {
+        process.stdout.write(action.response + "\n");
+        logRow({
+          server: serverName,
+          tool: toolName(msg),
+          method: methodOf(msg),
+          direction: "client->server",
+          verdict: "blocked",
+          latencyMs: performance.now() - t0,
+          payload: line,
+          reason: refusalReason(action.response),
+          raw: line,
+        });
+      } else {
+        // id-less tools/call: refused without a response
+        logRow({
+          server: serverName,
+          tool: toolName(msg),
+          method: "tools/call",
+          direction: "client->server",
+          verdict: "blocked",
+          latencyMs: performance.now() - t0,
+          payload: line,
+          reason: "id-less tools/call refused; no response is possible",
+          raw: line,
+        });
+      }
     }
   })();
 
@@ -209,10 +307,51 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
       }
     }
 
-    // Forward non-refused, non-dropped elements individually.
+    // Forward non-refused, non-dropped elements individually, and log the
+    // decision for each tools/call element (one row per call, never per batch).
     for (const elem of arr) {
+      const t0 = performance.now();
       const action = classifyClientElem(elem, policy);
-      if (action.kind === "forward") await writeChild(child, JSON.stringify(elem));
+      const payload = JSON.stringify(elem);
+      if (action.kind === "forward") {
+        await writeChild(child, payload);
+        if (methodOf(elem) === "tools/call") {
+          logRow({
+            server: serverName,
+            tool: toolName(elem),
+            method: "tools/call",
+            direction: "client->server",
+            verdict: "allowed",
+            latencyMs: performance.now() - t0,
+            payload,
+            raw: payload,
+          });
+        }
+      } else if (action.kind === "refuse") {
+        logRow({
+          server: serverName,
+          tool: toolName(elem),
+          method: methodOf(elem),
+          direction: "client->server",
+          verdict: "blocked",
+          latencyMs: performance.now() - t0,
+          payload,
+          reason: refusalReason(action.response),
+          raw: payload,
+        });
+      } else {
+        logRow({
+          server: serverName,
+          tool: toolName(elem),
+          method: "tools/call",
+          direction: "client->server",
+          verdict: "blocked",
+          latencyMs: performance.now() - t0,
+          payload,
+          reason: "id-less tools/call refused; no response is possible",
+          raw: payload,
+        });
+      }
     }
 
     // If nothing needs a server round-trip (no allowed requests), the batch
@@ -256,6 +395,44 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
   void childExited;
 
   return code;
+}
+
+// A stable name for the wrapped server: the interpreter (bun, node, uvx…) is
+// not the server, so a script path behind one names the server instead.
+const INTERPRETERS = new Set(["bun", "node", "deno", "tsx", "python", "python3", "uv", "uvx", "npx"]);
+
+function serverIdentity(cmd: string[]): string {
+  const first = basename(cmd[0] ?? "server");
+  if (INTERPRETERS.has(first) && cmd.length > 1) {
+    const second = cmd[1]!;
+    return basename(second) || first;
+  }
+  return first;
+}
+
+function toolName(msg: unknown): string | null {
+  if (msg === null || typeof msg !== "object" || Array.isArray(msg)) return null;
+  const params = (msg as Record<string, unknown>).params;
+  if (params === null || typeof params !== "object" || Array.isArray(params)) return null;
+  const name = (params as Record<string, unknown>).name;
+  return typeof name === "string" ? name : null;
+}
+
+function methodOf(msg: unknown): string | null {
+  if (msg === null || typeof msg !== "object" || Array.isArray(msg)) return null;
+  const method = (msg as Record<string, unknown>).method;
+  return typeof method === "string" ? method : null;
+}
+
+function refusalReason(response: string): string {
+  try {
+    const parsed = JSON.parse(response) as { error?: { message?: unknown } };
+    const message = parsed.error?.message;
+    if (typeof message === "string" && message.length > 0) return message;
+  } catch {
+    /* fall through */
+  }
+  return "refused";
 }
 
 function isRequest(m: unknown): boolean {
@@ -367,24 +544,31 @@ function classifyServerLine(line: string, policy: Policy | null): LineAction {
   try {
     msg = JSON.parse(line);
   } catch {
-    return { toChild: [], toClient: [line] }; // not JSON: pass through
+    return { toChild: [], toClient: [line], malformed: true, deniedMethods: [] }; // not JSON: pass through
   }
 
   if (Array.isArray(msg)) {
     const allowed: unknown[] = [];
     const denials: string[] = [];
+    const deniedMethods: string[] = [];
     for (const elem of msg) {
       const action = classifyServerElem(elem, policy);
-      if (action.kind === "deny") denials.push(action.response);
-      else allowed.push(elem);
+      if (action.kind === "deny") {
+        denials.push(action.response);
+        deniedMethods.push(action.method);
+      } else {
+        allowed.push(elem);
+      }
     }
     const toClient = allowed.length === msg.length ? [line] : allowed.length === 0 ? [] : [JSON.stringify(allowed)];
-    return { toChild: denials, toClient };
+    return { toChild: denials, toClient, malformed: false, deniedMethods };
   }
 
   const action = classifyServerElem(msg, policy);
-  if (action.kind === "deny") return { toChild: [action.response], toClient: [] };
-  return { toChild: [], toClient: [line] };
+  if (action.kind === "deny") {
+    return { toChild: [action.response], toClient: [], malformed: false, deniedMethods: [action.method] };
+  }
+  return { toChild: [], toClient: [line], malformed: false, deniedMethods: [] };
 }
 
 function classifyServerElem(elem: unknown, policy: Policy | null): ServerElemAction {
@@ -401,6 +585,7 @@ function classifyServerElem(elem: unknown, policy: Policy | null): ServerElemAct
       CODE_SERVER_REQUEST_DENIED,
       `mcpfence: server->client request "${m.method}" is denied by policy`,
     ),
+    method: m.method,
   };
 }
 

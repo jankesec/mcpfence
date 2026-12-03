@@ -5,6 +5,13 @@ export interface ToolEntry {
   urlArgs?: string[];
 }
 
+export interface LogPolicy {
+  path?: string;
+  maxBytes?: number;
+  fullContent?: boolean;
+  redactKeys?: string[];
+}
+
 export interface Policy {
   tools: Record<string, ToolEntry>;
   requests: {
@@ -13,6 +20,7 @@ export interface Policy {
     roots: boolean;
   };
   batchTimeoutMs: number;
+  log: LogPolicy;
 }
 
 export interface Defect {
@@ -26,10 +34,11 @@ export interface PolicyLoad {
   defects: Defect[];
 }
 
-const TOP_KEYS = ["defaultMode", "tools", "requests", "batchTimeoutMs"];
+const TOP_KEYS = ["defaultMode", "tools", "requests", "batchTimeoutMs", "log"];
 const MODE_KEYS = ["descriptions", "results", "arguments"];
 const TOOL_ENTRY_KEYS = ["hosts", "urlArgs"];
 const REQUEST_KEYS = ["sampling/createMessage", "elicitation", "roots"];
+const LOG_KEYS = ["path", "maxBytes", "fullContent", "redactKeys"];
 const MODES = ["enforce", "observe"];
 
 // Matches common secret token prefixes (GitHub, Slack, AWS) and PEM headers.
@@ -45,6 +54,7 @@ export function emptyPolicy(): Policy {
     tools: {},
     requests: { "sampling/createMessage": false, elicitation: false, roots: false },
     batchTimeoutMs: 30000,
+    log: {},
   };
 }
 
@@ -208,6 +218,33 @@ export function parseAndValidate(raw: string): PolicyLoad {
     }
   }
 
+  // log
+  if ("log" in root) {
+    const lg = root.log;
+    if (lg === null || typeof lg !== "object" || Array.isArray(lg)) {
+      defects.push({ class: "malformed entry", path: "log", message: "log must be an object" });
+    } else {
+      const l = lg as Record<string, unknown>;
+      for (const key of Object.keys(l)) {
+        if (LOG_KEYS.includes(key)) continue;
+        if (secretKeySet.has(key)) continue;
+        defects.push({ class: "unknown key", path: `log.${safeKey(key)}`, message: `unknown key "${safeKey(key)}" in log` });
+      }
+      if ("path" in l && (typeof l.path !== "string" || l.path.length === 0)) {
+        defects.push({ class: "malformed entry", path: "log.path", message: "log.path must be a non-empty string" });
+      }
+      if ("maxBytes" in l && (typeof l.maxBytes !== "number" || !Number.isFinite(l.maxBytes) || l.maxBytes <= 0)) {
+        defects.push({ class: "malformed entry", path: "log.maxBytes", message: "log.maxBytes must be a positive number" });
+      }
+      if ("fullContent" in l && typeof l.fullContent !== "boolean") {
+        defects.push({ class: "malformed entry", path: "log.fullContent", message: "log.fullContent must be a boolean" });
+      }
+      if ("redactKeys" in l && (!Array.isArray(l.redactKeys) || l.redactKeys.some((k) => typeof k !== "string"))) {
+        defects.push({ class: "malformed entry", path: "log.redactKeys", message: "log.redactKeys must be an array of strings" });
+      }
+    }
+  }
+
   // Duplicate keys collapse silently in JSON.parse, so detect them on the raw
   // text (a tool declared twice is the canonical case).
   for (const d of detectDuplicateKeys(raw)) {
@@ -267,6 +304,17 @@ function normalize(root: Record<string, unknown>): Policy {
   const t = root.batchTimeoutMs;
   if (typeof t === "number" && Number.isFinite(t) && t > 0) {
     policy.batchTimeoutMs = t;
+  }
+
+  const lg = root.log;
+  if (lg !== null && typeof lg === "object" && !Array.isArray(lg)) {
+    const l = lg as Record<string, unknown>;
+    if (typeof l.path === "string" && l.path.length > 0) policy.log.path = l.path;
+    if (typeof l.maxBytes === "number" && Number.isFinite(l.maxBytes) && l.maxBytes > 0) policy.log.maxBytes = l.maxBytes;
+    if (typeof l.fullContent === "boolean") policy.log.fullContent = l.fullContent;
+    if (Array.isArray(l.redactKeys) && l.redactKeys.every((k) => typeof k === "string")) {
+      policy.log.redactKeys = l.redactKeys as string[];
+    }
   }
 
   return policy;
