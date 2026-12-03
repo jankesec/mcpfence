@@ -4,9 +4,9 @@ task: "Ship the local MCP tool-call fence v0.1"
 slug: 20261203-152500_mcpfence-v0-1
 project: mcpfence
 phase: climbing
-progress: 28/59
+progress: 30/61
 milestone: "v0.1"
-milestone_progress: 28/59
+milestone_progress: 30/61
 started: 2026-12-03T12:25:00Z
 updated: 2026-12-03T12:25:00Z
 principal_stated_goal: "mcpbait'in savunmacı karşılığı: AI ajan tool çağrıları için yerel koruma"
@@ -18,7 +18,7 @@ interview_invoked: true
 absence_review: AbsenceReviewer@2026-12-03T12:41:00Z
 ---
 
-<!-- isa claims=59 probes=59 era=current -->
+<!-- isa claims=61 probes=61 era=current -->
 
 ## Ideal State
 
@@ -137,10 +137,12 @@ Reach: `mcpfence check --policy <file>` → exit code and JSON report
 - [x] ISC-39: Server→client requests (`sampling/createMessage`, `elicitation`, `roots`) are denied by default, and each is enabled only by an explicit policy entry (falsifier: a default policy lets the server drive the model).
 - [ ] ISC-49: A refused server→client request writes a log row with the method name (falsifier: no row).
 - [x] ISC-53: The secret scan covers object keys as well as values, and a secret-shaped key is rejected and never echoed (falsifier: a secret-shaped key is accepted or printed).
-- [x] ISC-54: Host filtering covers protocol-relative (`//host/...`), non-http schemes, malformed ports, and bare host strings (falsifier: any off-list host reaches the server in one of those shapes).
-- [x] ISC-55: A tool entry with no `hosts` refuses every URL-shaped argument (falsifier: a URL argument is forwarded for such a tool).
+- [x] ISC-54: Every value under a declared `urlArgs` key is resolved with WHATWG parsing; an off-list host or an unparseable value is refused, never forwarded (falsifier: an off-list host or an unparseable URL value reaches the server).
+- [x] ISC-55: `check` rejects a tool that declares `urlArgs` without `hosts`, and runtime host filtering applies only to declared `urlArgs` (falsifier: an unsafe policy validates, or a non-URL argument such as `notes.md` is refused as a host).
 - [x] ISC-57: Unknown server→client request methods are denied by default (falsifier: an unlisted method reaches the client).
 - [x] ISC-59: The secret regex is anchored so ordinary hyphenated words are not flagged (falsifier: a benign policy value is rejected).
+- [x] ISC-60: After SIGINT or SIGTERM the proxy exits within 2s with the signal's code even when the child ignores the signal, and the child is killed (falsifier: the proxy is still alive after the signal).
+- [x] ISC-61: A batch request always receives a batch response array, with one entry per element (falsifier: a mixed response shape or a missing entry).
 
 ### F3 · InjectionScan
 Why: The attack path is content travelling in both directions, so the fence watches where it travels.
@@ -238,12 +240,14 @@ Reach: `mcpfence verify` ; README § Quickstart
 | ISC-51 | bun-test | batched undeclared call is refused | server count unchanged | `bun test test/policy.test.ts -t "batch array"` | literal | critical |  |
 | ISC-52 | bun-test | id-less tools/call is refused | server count unchanged | `bun test test/policy.test.ts -t "no id"` | literal | critical |  |
 | ISC-53 | bun-test | secret-shaped key is rejected and not echoed | exit non-zero, 0 echoes | `bun test test/policy.test.ts -t "secret key"` | literal | critical |  |
-| ISC-54 | bun-test | non-absolute URL shapes are filtered | all off-list refused, counter unchanged | `bun test test/policy.test.ts -t "url shapes"` | literal | critical |  |
-| ISC-55 | bun-test | tool without hosts refuses URL arguments | counter unchanged | `bun test test/policy.test.ts -t "no hosts"` | literal |  |  |
+| ISC-54 | bun-test | declared urlArgs resolved by WHATWG; off-list or unparseable refused | 0 leaks, counter unchanged | `bun test test/policy.test.ts -t "parser differential"` | literal | critical |  |
+| ISC-55 | bun-test | urlArgs without hosts rejected; file args are not hosts | exit non-zero; notes.md forwarded | `bun test test/policy.test.ts -t "urlArgs config"` | derived: config-safety |  |  |
 | ISC-56 | bun-test | final newline-less client line is forwarded | server received it | `bun test test/transport.test.ts -t "trailing line"` | literal |  |  |
 | ISC-57 | bun-test | unknown server request method is denied | client never sees it | `bun test test/policy.test.ts -t "unknown server method"` | literal |  |  |
 | ISC-58 | bun-test | signal stops the child | no orphan after SIGTERM | `bun test test/transport.test.ts -t "signal teardown"` | literal |  |  |
 | ISC-59 | bun-test | benign hyphenated words are accepted | policy valid | `bun test test/policy.test.ts -t "no false positive"` | literal |  |  |
+| ISC-60 | bun-test | signal exits the proxy even when the child ignores it | exit ≤2s, code 143 | `bun test test/transport.test.ts -t "signal exit guarantee"` | literal |  |  |
+| ISC-61 | bun-test | batch request gets a batch response array | one entry per element | `bun test test/policy.test.ts -t "batch response shape"` | literal |  |  |
 
 ## Harness
 
@@ -295,8 +299,15 @@ Comparator role: `adapt — mcpbait`.
 - 2026-12-03 13:15: `Review.ts` independent review unavailable — the OpenAI lane returned `model_not_in_accessible_catalog` and the Google key is unset; not counted as a pass. A Sonnet read-only review of the committed diff is the substitute second look and its result is logged when it returns.
 
 - 2026-12-03 13:20: independent review verdict `fail` on commit 716970b — 6 criteria reopened (ISC-12, 13, 14, 16, 18, 39) and 9 added (ISC-51..59). The 22 passing tests proved the happy path, not the policy.
+- 2026-12-03 13:40: second review `fail` — the hand-written host parser regressed WHATWG forms. Fix: one parser (`new URL`), never hand-parse; and the no-hosts rule moved to config validation (`urlArgs` requires `hosts`). ISC-16/54/55 reopened, ISC-54/55 reworded, ISC-60/61 added.
+- 2026-12-03 13:55: my own probe leaked `evil.com:8080` and `https://evil.com:99999999/x`; both were treated as "not URL-shaped" after a parse failure. Fix: a declared `urlArgs` key makes every value a URL — unparseable refuses, never forwards. ISC-54 reworded to remove string-sniffing entirely.
 
 ## Learning
+
+- 2026-12-03 | conjectured: a hand-written URL parser can catch the non-http shapes `new URL` would let through
+  refuted by: the second review found the rewrite forwarded `https:evil.com`, `https:///evil.com`, `https://evil.com\@a.example.com` and `evil.com:8080` while `new URL` resolved every one to `evil.com`
+  learned: a fence that parses a string differently from the runtime that consumes it creates a bypass by construction; one parser, the runtime's own, is the only safe design
+  criterion now: ISC-54 reworded to a parser-differential test against `new URL`; ISC-55 moved the no-hosts rule to config validation so filenames are not mistaken for hosts
 
 - 2026-12-03 | conjectured: a line-forwarding proxy plus its tests proves the deny-by-default policy
   refuted by: an independent review found JSON-RPC batch arrays, id-less `tools/call`, secret-shaped keys and non-absolute URL forms all bypass the policy while 22 tests passed
@@ -305,17 +316,20 @@ Comparator role: `adapt — mcpbait`.
 
 ## Verification
 
+- ISC-16: `test/policy.test.ts` + my own probe: every refused URL form left the server counter unchanged (2026-12-03, third fix).
+- ISC-54: independent probe against the built CLI — 8/8 review forms refused (`https:evil.com`, `HtTpS:evil.com`, `https:///evil.com`, backslash, userinfo, `evil.com:8080`, bad port, protocol-relative), allowed host forwarded, `leaked=0` (2026-12-03, third fix).
+- ISC-55: `test/policy.test.ts -t "urlArgs config"` rejects urlArgs without hosts; filename args are never filtered (2026-12-03).
+- ISC-60: `test/transport.test.ts -t "signal exit guarantee"` against a SIGTERM-ignoring child (2026-12-03).
+- ISC-61: `test/policy.test.ts -t "batch response shape"` one array, ids [20,21,22] in order (2026-12-03).
+
 - ISC-12: `test/transport.test.ts` numeric+string ids concurrently, slow_echo reorder, undeclared counter returns an error (2026-12-03, after fix).
 - ISC-13: `test/policy.test.ts` no policy refuses every call, initialize passes (2026-12-03, after fix).
 - ISC-14: `test/policy.test.ts` counter unchanged for an undeclared tool (2026-12-03, after fix).
-- ISC-16: `test/policy.test.ts` counter proves every refused URL shape never reached the server (2026-12-03, after fix).
 - ISC-18: `test/policy.test.ts` secret-shaped value and key rejected, never echoed (2026-12-03, after fix).
 - ISC-39: `test/policy.test.ts` sampling denied by default, enabled by policy; unknown methods denied (2026-12-03, after fix).
 - ISC-51: `test/policy.test.ts -t "batch array"` refused element never reaches the server (2026-12-03).
 - ISC-52: `test/policy.test.ts -t "no id"` id-less tools/call dropped (2026-12-03).
 - ISC-53: `test/policy.test.ts -t "secret key"` secret-shaped key rejected and not echoed (2026-12-03).
-- ISC-54: `test/policy.test.ts -t "url shapes"` protocol-relative, non-http, malformed port, bare host all refused (2026-12-03).
-- ISC-55: `test/policy.test.ts -t "no hosts"` tool without hosts refuses URL args (2026-12-03).
 - ISC-56: `test/transport.test.ts -t "trailing line"` final newline-less line forwarded (2026-12-03).
 - ISC-57: `test/policy.test.ts -t "unknown server method"` denied (2026-12-03).
 - ISC-58: `test/transport.test.ts -t "signal teardown"` no orphan after SIGTERM, stable over 3 runs (2026-12-03).

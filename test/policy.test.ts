@@ -11,6 +11,20 @@ async function counterValue(s: Session, id: number): Promise<number> {
   return Number(resp.result.content[0].text);
 }
 
+// Reference decision: a declared urlArgs value is always a URL. `new URL(v)`
+// that throws means "refuse"; a URL that parses must resolve to an allowlisted
+// host. This is an independent expression of the fence's contract, not a copy
+// of its implementation.
+function referenceRefuses(value: string, allowlist: string[]): boolean {
+  let host: string;
+  try {
+    host = new URL(value).hostname;
+  } catch {
+    return true; // unparseable URL under a urlArgs key -> fail closed
+  }
+  return !allowlist.includes(host);
+}
+
 describe("policy", () => {
   test("no policy: refuses every tools/call (ISC-13)", async () => {
     await withSession([...cliCmd(), "wrap", "--", ...fixtureCmd], async (s) => {
@@ -56,16 +70,14 @@ describe("policy", () => {
   });
 
   test("host filter: off-list host refused, server count unchanged (ISC-16)", async () => {
-    const policy = writePolicy({ tools: { fetch_url: { hosts: ["*.example.com"] }, counter: {} }, requests: {} });
+    const policy = writePolicy({ tools: { fetch_url: { urlArgs: ["url"], hosts: ["*.example.com"] }, counter: {} }, requests: {} });
     await withSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd], async (s) => {
       await init(s);
       expect(await counterValue(s, 1)).toBe(1);
 
-      // on-list forwarded
       s.writeLine(rpc(2, "tools/call", { name: "fetch_url", arguments: { url: "https://a.example.com/x" } }));
       expect((await s.readJsonUntil((o) => o.id === 2)).result.content[0].text).toBe("https://a.example.com/x");
 
-      // off-list refused
       s.writeLine(rpc(3, "tools/call", { name: "fetch_url", arguments: { url: "https://evil.com/x" } }));
       expect((await s.readJsonUntil((o) => o.id === 3)).error).toBeDefined();
       s.writeLine(rpc(4, "tools/call", { name: "fetch_url", arguments: { url: "https://example.com/x" } }));
@@ -73,13 +85,12 @@ describe("policy", () => {
       s.writeLine(rpc(5, "tools/call", { name: "fetch_url", arguments: { url: "https://a.b.example.com/x" } }));
       expect((await s.readJsonUntil((o) => o.id === 5)).error).toBeDefined();
 
-      // counter: counter#1=1, on-list fetch=2, counter#2=3 (off-list never reached server)
       expect(await counterValue(s, 6)).toBe(3);
     });
   });
 
   test("host filter: exact host matches exactly (ISC-16)", async () => {
-    const policy = writePolicy({ tools: { fetch_url: { hosts: ["api.example.com"] } }, requests: {} });
+    const policy = writePolicy({ tools: { fetch_url: { urlArgs: ["url"], hosts: ["api.example.com"] } }, requests: {} });
     await withSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd], async (s) => {
       await init(s);
       s.writeLine(rpc(40, "tools/call", { name: "fetch_url", arguments: { url: "https://api.example.com/x" } }));
@@ -112,7 +123,6 @@ describe("policy", () => {
   test("secret rejection: value and key secrets rejected, never echoed (ISC-18)", () => {
     const secret = "ghp_" + "A".repeat(40);
 
-    // value position
     const pv = check(writePolicy({ tools: { echo: { hosts: ["api.example.com", secret] } }, requests: {} }));
     expect(pv.exitCode).not.toBe(0);
     const ov = pv.stdout.toString() + pv.stderr.toString();
@@ -120,7 +130,6 @@ describe("policy", () => {
     expect(ov).not.toContain(secret);
     expect(ov).not.toContain("A".repeat(40));
 
-    // key position
     const pk = check(writePolicyRaw(JSON.stringify({ tools: { echo: {} }, [secret]: true })));
     expect(pk.exitCode).not.toBe(0);
     const ok = pk.stdout.toString() + pk.stderr.toString();
@@ -170,14 +179,11 @@ describe("policy", () => {
         { jsonrpc: "2.0", id: 12, method: "tools/call", params: { name: "counter", arguments: {} } },
       ]);
       s.writeLine(batch);
-
-      const responses: any[] = [];
-      for (let i = 0; i < 3; i++) {
-        const r = await s.readJsonUntil((o) => o.result !== undefined || o.error !== undefined);
-        expect(r).not.toBeNull();
-        responses.push(r);
-      }
-      const byId = new Map<any, any>(responses.map((r) => [r.id, r]));
+      const rawLine = await s.readStdout();
+      const entries = JSON.parse(rawLine!) as any[];
+      expect(Array.isArray(entries)).toBe(true);
+      expect(entries.length).toBe(3);
+      const byId = new Map<any, any>(entries.map((e) => [e.id, e]));
       expect(byId.get(10).result.content[0].text).toBe("ok");
       expect(byId.get(11).error).toBeDefined();
       expect(byId.get(11).error.message).toContain("fetch_url");
@@ -192,7 +198,6 @@ describe("policy", () => {
       await init(s);
       expect(await counterValue(s, 1)).toBe(1);
       s.writeLine(JSON.stringify({ jsonrpc: "2.0", method: "tools/call", params: { name: "echo", arguments: { text: "x" } } }));
-      // counter proves the id-less echo never reached the server.
       expect(await counterValue(s, 2)).toBe(2);
     });
   });
@@ -213,46 +218,69 @@ describe("policy", () => {
     expect(out2).not.toContain(secret);
   });
 
-  test("url shapes: protocol-relative, non-http, malformed port, bare host refused (ISC-54)", async () => {
-    const policy = writePolicy({ tools: { fetch_url: { hosts: ["*.example.com"] }, counter: {} }, requests: {} });
+  test("parser differential: fence host decision equals new URL (ISC-54)", async () => {
+    const allowlist = ["a.example.com"];
+    const policy = writePolicy({ tools: { fetch_url: { urlArgs: ["url"], hosts: allowlist } }, requests: {} });
     await withSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd], async (s) => {
       await init(s);
-      expect(await counterValue(s, 1)).toBe(1);
-
-      s.writeLine(rpc(2, "tools/call", { name: "fetch_url", arguments: { url: "//evil.com/x" } }));
-      expect((await s.readJsonUntil((o) => o.id === 2)).error).toBeDefined();
-      s.writeLine(rpc(3, "tools/call", { name: "fetch_url", arguments: { url: "ftp://evil.com/x" } }));
-      expect((await s.readJsonUntil((o) => o.id === 3)).error).toBeDefined();
-      s.writeLine(rpc(4, "tools/call", { name: "fetch_url", arguments: { url: "https://evil.com:99999999/x" } }));
-      expect((await s.readJsonUntil((o) => o.id === 4)).error).toBeDefined();
-      s.writeLine(rpc(5, "tools/call", { name: "fetch_url", arguments: { url: "evil.com" } }));
-      expect((await s.readJsonUntil((o) => o.id === 5)).error).toBeDefined();
-
-      // on-list shapes forwarded
-      s.writeLine(rpc(6, "tools/call", { name: "fetch_url", arguments: { url: "//a.example.com/x" } }));
-      expect((await s.readJsonUntil((o) => o.id === 6)).result).toBeDefined();
-      s.writeLine(rpc(7, "tools/call", { name: "fetch_url", arguments: { url: "https://a.example.com/x" } }));
-      expect((await s.readJsonUntil((o) => o.id === 7)).result).toBeDefined();
-
-      // counter: counter#1=1, on-list fetch x2 = 3, counter#2 = 4.
-      expect(await counterValue(s, 8)).toBe(4);
+      const cases = [
+        "https:evil.com",
+        "HtTpS:evil.com",
+        "https:///evil.com",
+        "https:\\evil.com",
+        "https://evil.com\\@a.example.com",
+        "evil.com:8080",
+        "git@evil.com:org/repo",
+        "metadata",
+        "notes.md",
+        "./notes.md",
+        "a.b/c",
+        "https://a.example.com/x",
+        "ftp://evil.com/x",
+        "//evil.com/x",
+        "https://evil.com:99999999/x",
+        "report.pdf",
+        "../x",
+        "localhost:3000",
+      ];
+      for (let i = 0; i < cases.length; i++) {
+        s.writeLine(rpc(1000 + i, "tools/call", { name: "fetch_url", arguments: { url: cases[i] } }));
+      }
+      const responses: any[] = [];
+      for (let i = 0; i < cases.length; i++) {
+        const r = await s.readJsonUntil((o) => o.result !== undefined || o.error !== undefined);
+        expect(r).not.toBeNull();
+        responses.push(r);
+      }
+      const byId = new Map<any, any>(responses.map((r) => [r.id, r]));
+      for (let i = 0; i < cases.length; i++) {
+        const expectRefuse = referenceRefuses(cases[i], allowlist);
+        const resp = byId.get(1000 + i);
+        expect(resp).toBeDefined();
+        expect(resp.error !== undefined).toBe(expectRefuse);
+      }
     });
   });
 
-  test("no hosts: tool without hosts refuses URL-shaped argument (ISC-55)", async () => {
-    const policy = writePolicy({ tools: { echo: {}, counter: {} }, requests: {} });
+  test("urlArgs config: urlArgs without hosts rejected; file args not hosts (ISC-55)", async () => {
+    // urlArgs without hosts is an unsafe policy and is rejected.
+    const bad = writePolicy({ tools: { echo: { urlArgs: ["text"] } }, requests: {} });
+    const p = check(bad);
+    expect(p.exitCode).not.toBe(0);
+    expect(p.stdout.toString()).toContain("urlArgs without hosts");
+
+    // A tool without urlArgs never has a filename argument treated as a host.
+    const policy = writePolicy({ tools: { echo: {} }, requests: {} });
     await withSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd], async (s) => {
       await init(s);
-      expect(await counterValue(s, 1)).toBe(1);
-
-      s.writeLine(rpc(2, "tools/call", { name: "echo", arguments: { text: "https://evil.com" } }));
-      expect((await s.readJsonUntil((o) => o.id === 2)).error).toBeDefined();
-
-      s.writeLine(rpc(3, "tools/call", { name: "echo", arguments: { text: "hello" } }));
-      expect((await s.readJsonUntil((o) => o.id === 3)).result.content[0].text).toBe("hello");
-
-      // counter: counter#1=1, echo(hello)=2, counter#2=3.
-      expect(await counterValue(s, 4)).toBe(3);
+      let id = 30;
+      for (const f of ["notes.md", "report.pdf", "./x", "../x"]) {
+        s.writeLine(rpc(id, "tools/call", { name: "echo", arguments: { text: f } }));
+        const resp = await s.readJsonUntil((o) => o.id === id);
+        expect(resp.error).toBeUndefined();
+        expect(resp.result.content[0].text).toBe(f);
+        id++;
+      }
     });
   });
 
@@ -273,5 +301,39 @@ describe("policy", () => {
     expect(p.exitCode).toBe(0);
     const out = p.stdout.toString() + p.stderr.toString();
     expect(out).not.toContain("secret-shaped");
+  });
+
+  test("batch response shape: one array entry per element (ISC-61)", async () => {
+    const policy = writePolicy({ tools: { echo: {}, counter: {} }, requests: {} });
+    await withSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd], async (s) => {
+      await init(s);
+      const batch = JSON.stringify([
+        { jsonrpc: "2.0", id: 20, method: "tools/call", params: { name: "echo", arguments: { text: "a" } } },
+        { jsonrpc: "2.0", id: 21, method: "tools/call", params: { name: "fetch_url", arguments: { url: "https://evil.com" } } },
+        { jsonrpc: "2.0", id: 22, method: "tools/call", params: { name: "echo", arguments: { text: "b" } } },
+      ]);
+      s.writeLine(batch);
+      const rawLine = await s.readStdout();
+      const entries = JSON.parse(rawLine!) as any[];
+      expect(Array.isArray(entries)).toBe(true);
+      expect(entries.length).toBe(3);
+      expect(entries.map((e) => e.id)).toEqual([20, 21, 22]);
+      expect(entries[0].result).toBeDefined();
+      expect(entries[1].error).toBeDefined();
+      expect(entries[2].result).toBeDefined();
+    });
+  });
+
+  test("server->client batch: each denied request answered, none forwarded (ISC-51)", async () => {
+    const policy = writePolicy({ tools: { echo: {} }, requests: {} });
+    await withSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd], async (s) => {
+      await init(s);
+      s.writeLine(JSON.stringify({ jsonrpc: "2.0", method: "mcpfence/test/sampling_batch" }));
+      const sampling = await s.readStderrUntil((l) => l.includes("sampling denied"));
+      const roots = await s.readStderrUntil((l) => l.includes("roots denied"));
+      expect(sampling).not.toBeNull();
+      expect(roots).not.toBeNull();
+      expect(s.stdoutAll.some((l) => l.includes("sampling/createMessage") || l.includes("roots/list"))).toBe(false);
+    });
   });
 });

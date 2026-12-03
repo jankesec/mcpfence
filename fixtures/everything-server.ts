@@ -150,6 +150,12 @@ async function handleMessage(msg: any): Promise<void> {
     case "mcpfence/test/custom_request":
       emitCustom();
       break;
+    case "mcpfence/test/ignore_sigterm":
+      process.on("SIGTERM", () => {
+        /* ignore: keep running until SIGKILL */
+      });
+      note("ignoring sigterm");
+      break;
     case "mcpfence/test/garbage":
       process.stdout.write("NOT_JSON_<<<garbage>>>\n");
       break;

@@ -203,4 +203,29 @@ describe("transport", () => {
     }
     if (pid > 0) expect(isAlive(pid)).toBe(false);
   });
+
+  test("signal exit guarantee: proxy exits within 2s even when child ignores SIGTERM (ISC-60)", async () => {
+    const policy = writePolicy({ tools: { echo: {} }, requests: {} });
+    const s = spawnSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd]);
+    let pid = -1;
+    try {
+      const pidLine = await s.readStderrUntil((l) => l.includes("mcpfence-fixture: pid="));
+      expect(pidLine).not.toBeNull();
+      pid = Number(pidLine!.match(/pid=(\d+)/)![1]);
+      await init(s);
+      s.writeLine(JSON.stringify({ jsonrpc: "2.0", method: "mcpfence/test/ignore_sigterm" }));
+      const ready = await s.readStderrUntil((l) => l.includes("ignoring sigterm"));
+      expect(ready).not.toBeNull();
+      const t0 = performance.now();
+      process.kill(s.proc.pid, "SIGTERM");
+      await s.proc.exited;
+      const dt = performance.now() - t0;
+      expect(dt).toBeLessThan(2000);
+      expect(s.proc.exitCode).toBe(143);
+      expect(isAlive(pid)).toBe(false);
+    } finally {
+      await s.close().catch(() => {});
+    }
+    if (pid > 0) expect(isAlive(pid)).toBe(false);
+  });
 });

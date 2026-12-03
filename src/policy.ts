@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 
 export interface ToolEntry {
   hosts?: string[];
+  urlArgs?: string[];
 }
 
 export interface Policy {
@@ -26,7 +27,7 @@ export interface PolicyLoad {
 
 const TOP_KEYS = ["defaultMode", "tools", "requests"];
 const MODE_KEYS = ["descriptions", "results", "arguments"];
-const TOOL_ENTRY_KEYS = ["hosts"];
+const TOOL_ENTRY_KEYS = ["hosts", "urlArgs"];
 const REQUEST_KEYS = ["sampling/createMessage", "elicitation", "roots"];
 const MODES = ["enforce", "observe"];
 
@@ -148,6 +149,25 @@ export function parseAndValidate(raw: string): PolicyLoad {
             });
           }
         }
+        if ("urlArgs" in e) {
+          const urlArgs = e.urlArgs;
+          if (!Array.isArray(urlArgs) || urlArgs.some((u) => typeof u !== "string")) {
+            defects.push({
+              class: "malformed entry",
+              path: `tools.${displayName}.urlArgs`,
+              message: `tool "${displayName}" urlArgs must be an array of strings`,
+            });
+          }
+        }
+        // Host filtering applies only to declared urlArgs; a tool that declares
+        // urlArgs without a hosts allowlist is unsafe by construction.
+        if ("urlArgs" in e && !("hosts" in e)) {
+          defects.push({
+            class: "malformed entry",
+            path: `tools.${displayName}.urlArgs`,
+            message: `tool "${displayName}" declares urlArgs without hosts`,
+          });
+        }
       }
     }
   }
@@ -210,6 +230,9 @@ function normalize(root: Record<string, unknown>): Policy {
         const te: ToolEntry = {};
         if (Array.isArray(e.hosts) && e.hosts.every((h) => typeof h === "string")) {
           te.hosts = e.hosts as string[];
+        }
+        if (Array.isArray(e.urlArgs) && e.urlArgs.every((u) => typeof u === "string")) {
+          te.urlArgs = e.urlArgs as string[];
         }
         policy.tools[name] = te;
       }
