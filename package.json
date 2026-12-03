@@ -1,0 +1,15 @@
+{
+  "name": "mcpfence",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local guard for AI-agent tool calls: an allowlist proxy in front of MCP servers.",
+  "scripts": {
+    "build": "tsc --noEmit && bun scripts/build.ts",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}

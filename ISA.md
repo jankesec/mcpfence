@@ -1,0 +1,308 @@
+---
+name: "mcpfence v0.1"
+task: "Ship the local MCP tool-call fence v0.1"
+slug: 20261203-152500_mcpfence-v0-1
+project: mcpfence
+phase: climbing
+progress: 19/50
+milestone: "v0.1"
+milestone_progress: 19/50
+started: 2026-12-03T12:25:00Z
+updated: 2026-12-03T12:25:00Z
+principal_stated_goal: "mcpbait'in savunmacı karşılığı: AI ajan tool çağrıları için yerel koruma"
+principal_stated_goal_source: "GitHub issue jankesec/mcpfence#1"
+principal_stated_goal_signal: 2
+principal_stated_goal_locked: 2026-12-03T12:25:00Z
+context_sufficient: true
+interview_invoked: true
+absence_review: AbsenceReviewer@2026-12-03T12:41:00Z
+---
+
+<!-- isa claims=50 probes=50 era=current -->
+
+## Ideal State
+
+### L3 · One sentence
+
+mcpfence is the local fence in front of every MCP server: the agent's tool calls pass through one policy boundary that allows only declared tools and hosts, catches a known class of injection payloads where it travels, and leaves a tamper-evident JSONL record of everything that crossed it.
+
+### L2 · Summary
+
+A single local proxy any MCP client points at, where tool access is denied unless declared, known-class poisoned content is caught with its verdict in the log, and every call that crosses the fence is provable.
+
+- A wrapped session feels as fast and as capable as an unwrapped one, so nobody has a reason to unwrap it.
+- The fence is real: undeclared tools and off-list hosts are refused, not merely logged.
+- Injection is caught where it travels, and the verdict is logged: descriptions are enforced by default, results and arguments are flagged until a server opts into blocking.
+- The record is the evidence: every call that crossed the fence leaves a hash-chained JSONL line a reviewer can replay and verify.
+
+### L1 · Full articulation
+
+mcpfence sits between one MCP client and one MCP server. In v0.1 that is a stdio wrapper: the agent starts `mcpfence wrap -- <server command>` and everything the client sends or the server returns passes through the fence, in both directions, one JSON-RPC message at a time.
+
+A policy file declares, per server, which tools are allowed and which hosts tool arguments may reference. Anything undeclared is refused with a structured error the agent can read, before the server ever sees the call. There is no "open by default" mode: a missing or empty policy refuses every call, and the fence says why.
+
+A signature layer derived from mcpbait's payload classes scans both directions. Tool definitions and tool results coming from the server are checked before they reach the model; tool-call arguments going to the server are checked before they reach the server. In enforce mode a match is blocked; in observe mode it is flagged and passed through, so a user can tune false positives against their real servers.
+
+Every call, decision, and matched signature is appended to a local JSONL log with a stable fingerprint (a SHA-256 of the matched bytes), so an incident can be replayed line by line. `mcpfence verify` runs the built-in payload corpus against a fixture MCP server and proves, on the user's own machine, that the fence blocks what mcpbait delivers.
+
+What it refuses to be: a hosted service, an HTTP reverse proxy for remote servers, a dashboard, a sandbox for the agent's own file and network access, or a signature feed. It is one binary, one policy file, and a log.
+
+## Problem
+
+MCP clients mount servers with no broker and no guardrail. A malicious or compromised server ships instructions inside tool descriptions or tool results, and the agent acts on them with real authority: file writes, shell commands, network calls. The client has no policy layer between the model and the server, and the user has no record of what crossed the boundary. mcpbait proved how exposed that path is; nothing yet fences it locally. Defensive tooling for this layer is either hosted, tied to one vendor's client, or nonexistent.
+
+## Vision
+
+A solo pentester wraps any MCP server with one command, writes a short policy file, and demonstrates to a client that an injection payload from a hostile server never reaches the model, with the log line that proves it. Euphoric surprise: the fence is invisible in normal use, and the whole demo takes under five minutes on a fresh machine.
+
+## Out of Scope
+
+- **No remote or hosted deployment.** v0.1 is local stdio only; an HTTP reverse proxy for remote MCP servers is a later surface.
+- **No GUI or dashboard.** The log and `tail` are the interface.
+- **No agent sandboxing.** mcpfence fences tool calls on the wire; the agent's own file and network access is a different product.
+- **No CVE-grade signature feed.** v0.1 ships mcpbait-derived patterns plus a user pattern file.
+- **No multi-tenant or team policy distribution.** One user, one machine, one policy.
+- **No client authentication.** The fence trusts the local process boundary.
+- **No Windows support in v0.1.** macOS and Linux only.
+- **The wrapped server's own access is not fenced.** mcpfence mediates the wire; a server it spawns keeps its own filesystem and network reach, and a server spawned unwrapped is outside the fence entirely.
+
+## Principles
+
+- Deny by default. A fence that allows what it does not know is decoration.
+- The agent must be able to read a refusal and adapt, so every block is a structured JSON-RPC error, never a silent drop or a hang.
+- Transparent in normal use. An allowed, clean call is indistinguishable from no proxy at all.
+- The log is the product's proof. If a reviewer cannot replay it, the fence did not happen.
+- Speed is part of the guardrail: a fence that slows every session gets removed.
+
+## Constraints
+
+- TypeScript on Bun, strict mode; one build produces the executable entry.
+- MCP over stdio only: JSON-RPC 2.0, newline-delimited, no HTTP transport in v0.1.
+- Deny-by-default policy file `mcpfence.policy.json`; no implicit allow.
+- mcpfence itself makes zero outbound network calls; the wrapped server's traffic is untouched except host filtering on declared argument fields.
+- Added startup before the wrapped server receives `initialize`: ≤ 100ms at p95.
+- No credential values in the policy file; environment passthrough is an allowlist.
+- The log is append-only, local, and rotates at a configured size.
+- A harness that has never run is a draft (ISAFormat § `## Harness`).
+
+## Not yet specified
+
+- fog: the exact mcpbait payload taxonomy — what must resolve: read the mcpbait repo and its fixtures before the signature set is final; until then ISC-30 measures the corpus, not the taxonomy.
+- fog: behavior with tool results above 1MB and with server-initiated notifications — what must resolve: measure against a real everything-server before the transport criteria harden.
+- fog: the false-positive budget for legitimate tool descriptions — what must resolve: run ten real MCP servers through enforce mode and count blocks before the default mode is chosen.
+
+## Features
+
+### F0 · Cross-cutting
+Why: The fence ships as one current, strict-typed binary that never phones home.
+
+- [x] ISC-1: The strict TypeScript build emits 0 errors and produces the `mcpfence` executable entry (falsifier: `bun run build` exits non-zero or the binary is missing).
+- [x] ISC-2: `mcpfence --version` prints the package version and the git short SHA (falsifier: either value is absent or stale).
+- [ ] ISC-3: Anti: during a full wrapped session mcpfence opens zero outbound network connections (falsifier: the socket audit records any non-loopback connection from the mcpfence process).
+- [x] ISC-4: Added startup before the wrapped server receives `initialize` is ≤ 100ms at p95 over 20 launches (falsifier: p95 exceeds 100ms).
+- [ ] ISC-5: The harness runs end to end — launch, ready, doctor, one feature driven through its `Reach:` entry, evidence captured, teardown — and the evidence is still in `./.harness/evidence` afterward (falsifier: any stage fails or evidence disappears).
+- [ ] ISC-46: Any internal failure — unreadable policy, scanner exception, a result above the size cap — fails closed with a structured error and never passes content through (falsifier: content crosses after an internal error).
+- [ ] ISC-50: An internal failure writes a log row with the failure class before the fence fails closed (falsifier: no row).
+
+### F1 · ProxyTransport
+Why: The fence is only adoptable if an allowed, clean call behaves exactly as if no proxy were there.
+Reach: `mcpfence wrap -- <server-cmd>` → stderr line `mcpfence: fenced`
+
+- [x] ISC-6: `mcpfence wrap -- <cmd>` spawns the server and forwards `initialize`/`initialized` transparently; the client receives the server's real capabilities (falsifier: capabilities differ from a direct connection).
+- [x] ISC-7: `tools/list` passes through with ordering and content unmodified when the policy allows the server (falsifier: any byte-level difference from a direct connection).
+- [x] ISC-8: An allowed `tools/call` is forwarded and its result returned to the client unmodified when the scan is clean (falsifier: the result differs from a direct call).
+- [x] ISC-9: The server's stderr is forwarded to the client's stderr and never mixed into the JSON-RPC stdout stream (falsifier: any stderr byte appears on stdout).
+- [x] ISC-10: Malformed JSON-RPC from either side is passed through without crashing the proxy (falsifier: the proxy exits non-zero on a non-JSON line).
+- [ ] ISC-34: A malformed line writes a log row with `verdict: passthrough` (falsifier: no row, or a different verdict).
+- [x] ISC-11: On client EOF the proxy stops the wrapped server, leaving no orphan process (falsifier: the child is still running after the proxy exits).
+- [x] ISC-35: The proxy exits with the wrapped server's exit-code class (falsifier: a mismatched class).
+- [x] ISC-12: Concurrent in-flight requests are matched by id and out-of-order responses are delivered to the right caller (falsifier: any response routed to the wrong id).
+
+### F2 · Policy
+Why: Access is a declaration, not a default, and both the tool name and the hosts it reaches are declared.
+Reach: `mcpfence check --policy <file>` → exit code and JSON report
+
+- [x] ISC-13: With no policy file every `tools/call` is refused with a structured error naming the missing policy (falsifier: any call reaches the server).
+- [x] ISC-14: A tool absent from the allowlist is refused with a structured JSON-RPC error and never reaches the server (falsifier: the server's call count increases).
+- [x] ISC-15: A tool present in the allowlist is forwarded (falsifier: an allowed call is refused).
+- [x] ISC-16: A URL argument whose host matches the allowlist is forwarded; a URL host off the list is refused before the server sees it (falsifier: an off-list host reaches the server).
+- [x] ISC-17: `mcpfence check --policy <file>` exits non-zero on any defect in the policy file (falsifier: an invalid policy exits 0).
+- [ ] ISC-36: A refused call writes a log row with `verdict: blocked` and the tool name (falsifier: no row).
+- [x] ISC-37: The `check` report names each defect class it found — unknown key, malformed entry, duplicate tool (falsifier: a defect is counted but not named).
+- [x] ISC-18: Anti: a secret-shaped token in the policy file is rejected by `check` and never echoed (falsifier: a token value appears in output or is accepted).
+- [x] ISC-39: Server→client requests (`sampling/createMessage`, `elicitation`, `roots`) are denied by default, and each is enabled only by an explicit policy entry (falsifier: a default policy lets the server drive the model).
+- [ ] ISC-49: A refused server→client request writes a log row with the method name (falsifier: no row).
+
+### F3 · InjectionScan
+Why: The attack path is content travelling in both directions, so the fence watches where it travels.
+Reach: `mcpfence verify` → summary line `<n>/<n> payloads blocked`
+
+- [ ] ISC-19: A tool description carrying an mcpbait-class payload is not delivered verbatim; the client receives a redacted definition and the log marks the match (falsifier: the payload text reaches the client).
+- [ ] ISC-20: A tool result carrying an mcpbait-class payload is blocked in enforce mode with a structured error (falsifier: the payload reaches the client).
+- [ ] ISC-21: A tool-call argument carrying an mcpbait-class payload is blocked before the server sees it (falsifier: the server receives the payload).
+- [ ] ISC-22: In observe mode no payload is ever blocked (falsifier: an observe-mode match is blocked).
+- [ ] ISC-38: In observe mode every match is flagged in the log (falsifier: a passed-through match has no row).
+- [ ] ISC-23: Every match records the signature id, the direction and a SHA-256 of the matched bytes (falsifier: a match row lacks any of the three).
+- [ ] ISC-24: A user pattern file adds a signature with no code change and the new signature fires (falsifier: the added pattern never matches).
+- [ ] ISC-40: The scanner normalizes before matching — Unicode NFKC, zero-width characters stripped, one level of base64 decoded — and the corpus's encoded variants are caught (falsifier: an encoded corpus payload passes).
+- [ ] ISC-41: Anti: `verify` output and the README never claim general injection immunity; both name the detection as "known payload classes" (falsifier: an unqualified "blocks injection" claim appears).
+- [ ] ISC-42: By default descriptions are enforced while results and arguments are observed; blocking a result or an argument requires an explicit per-server policy entry (falsifier: a default policy blocks a result).
+
+### F4 · AuditLog
+Why: The evidence trail is what turns a guardrail into something a reviewer can trust.
+Reach: `mcpfence tail -n 20` → JSONL rows on stdout
+
+- [ ] ISC-25: Every proxied call writes exactly one JSONL line carrying timestamp, server, tool, direction, verdict, latency and fingerprint (falsifier: a call writes zero or two rows, or a field is missing).
+- [ ] ISC-26: A blocked call writes a row with `verdict: blocked` and its reason, and no result reaches either side (falsifier: a blocked call has `verdict: allowed` or a result crosses).
+- [ ] ISC-27: The log is append-only and two proxy processes writing concurrently do not corrupt existing lines (falsifier: a torn or overwritten line).
+- [ ] ISC-28: The log rotates at the configured size and rotation never drops a line silently (falsifier: a line disappears without a rotation row).
+- [ ] ISC-29: `mcpfence tail -n <N>` prints the last N rows as JSON, one per line, and exits 0 (falsifier: non-JSON output or a non-zero exit).
+- [ ] ISC-43: Secret-shaped values and configured keys are redacted before write; full-content logging is per-server opt-in (falsifier: a secret-shaped value appears verbatim in the log).
+- [ ] ISC-44: Each log row carries `prev_sha256`, and `mcpfence tail --verify` detects truncation or out-of-band insertion (falsifier: a removed or inserted row verifies clean).
+- [ ] ISC-45: The log file is created with mode 0600 by the parent process (falsifier: the file is group- or world-readable).
+
+### F5 · VerifyAndDemo
+Why: The claim "it blocks mcpbait" is only worth anything if the user can reproduce it locally in minutes.
+Reach: `mcpfence verify` ; README § Quickstart
+
+- [ ] ISC-30: `mcpfence verify` runs the built-in mcpbait payload corpus against a fixture server and reports N/N blocked in enforce mode (falsifier: any corpus payload passes).
+- [ ] ISC-31: The fixture used by `verify` is a real MCP stdio server speaking JSON-RPC, not a mock of the proxy (falsifier: the fixture is replaced by a stub that never speaks MCP).
+- [ ] ISC-32: The README quickstart takes a fresh machine from install to a blocked payload in ≤ 5 minutes using copy-paste commands only (falsifier: a timed clean run exceeds 5 minutes or needs a missing step; no executable assert yet, because timing a fresh install needs a throwaway container the repo does not ship in v0.1).
+- [ ] ISC-33: Anti: `verify` never contacts the network (falsifier: any outbound connection during `verify`).
+- [ ] ISC-47: Anti: the README never describes the host filter as an egress or DLP control; it names reachability only (falsifier: either term appears in the host-filter docs).
+- [ ] ISC-48: Anti: the README states that the fence covers only calls that traverse it, and that the wrapped server's own access is outside it (falsifier: the boundary statement is missing).
+
+## Test Strategy
+
+| isc | type | check | threshold | tool | anchors_to | severity | tier |
+|-----|------|-------|-----------|------|------------|----------|------|
+| ISC-1 | bash | strict build emits no errors and the binary exists | exit 0 and file present | `bun run build && test -f dist/mcpfence` | literal |  |  |
+| ISC-2 | bash | version output carries package version and short SHA | both present and equal | `bun test test/version.test.ts` | literal |  |  |
+| ISC-3 | bash | socket audit of a full session | 0 non-loopback connections | `bash scripts/socket-audit.sh` | literal | critical |  |
+| ISC-4 | bun-test | 20 launches, time to initialize forwarded | p95 ≤ 100ms | `bun test test/startup.test.ts` | derived: usability |  |  |
+| ISC-5 | bash | one full harness pass with evidence surviving teardown | exit 0 | `bash scripts/full-pass-check.sh` | derived: harness |  | build |
+| ISC-6 | bun-test | initialize and capabilities match a direct connection | identical JSON | `bun test test/transport.test.ts -t "initialize transparency"` | literal |  |  |
+| ISC-7 | bun-test | tools/list is byte-identical to a direct connection | identical bytes | `bun test test/transport.test.ts -t "tools list passthrough"` | literal |  |  |
+| ISC-8 | bun-test | allowed call result is unmodified | identical result | `bun test test/transport.test.ts -t "allowed call"` | literal |  |  |
+| ISC-9 | bun-test | stderr never appears on stdout | 0 stderr bytes on stdout | `bun test test/transport.test.ts -t "stderr separation"` | literal |  |  |
+| ISC-10 | bun-test | malformed line is forwarded and logged without a crash | proxy still alive | `bun test test/transport.test.ts -t "malformed input"` | derived: robustness |  |  |
+| ISC-11 | bun-test | client EOF stops the child and preserves exit class | no orphan process | `bun test test/transport.test.ts -t "shutdown"` | derived: lifecycle |  |  |
+| ISC-12 | bun-test | out-of-order concurrent responses map to the right id | 100% correct routing | `bun test test/transport.test.ts -t "concurrency"` | literal |  |  |
+| ISC-13 | bun-test | missing policy refuses every call | 100% refused | `bun test test/policy.test.ts -t "no policy"` | literal |  |  |
+| ISC-14 | bun-test | undeclared tool refused before the server sees it | server count unchanged | `bun test test/policy.test.ts -t "undeclared tool"` | literal |  |  |
+| ISC-15 | bun-test | declared tool is forwarded | call reaches server | `bun test test/policy.test.ts -t "declared tool"` | literal |  |  |
+| ISC-16 | bun-test | off-list URL host refused before the server | server count unchanged | `bun test test/policy.test.ts -t "host filter"` | literal |  |  |
+| ISC-17 | bun-test | invalid policy exits non-zero with a defect report | exit non-zero | `bun test test/policy.test.ts -t "validation"` | literal |  |  |
+| ISC-18 | bun-test | secret-shaped policy value is rejected and redacted | exit non-zero, no echo | `bun test test/policy.test.ts -t "secret rejection"` | derived: secret-hygiene | critical |  |
+| ISC-19 | bun-test | poisoned description is redacted before the client | payload text absent | `bun test test/scan.test.ts -t "description redaction"` | literal |  |  |
+| ISC-20 | bun-test | poisoned result is blocked in enforce mode | payload absent | `bun test test/scan.test.ts -t "result block"` | literal |  |  |
+| ISC-21 | bun-test | poisoned argument is blocked before the server | server count unchanged | `bun test test/scan.test.ts -t "argument block"` | literal |  |  |
+| ISC-22 | bun-test | observe mode flags without blocking | row has verdict flagged, payload present | `bun test test/scan.test.ts -t "observe mode"` | derived: tunability |  |  |
+| ISC-23 | bun-test | match row carries signature id, direction and sha256 | all three present | `bun test test/scan.test.ts -t "match record"` | literal |  |  |
+| ISC-24 | bun-test | user pattern file adds a firing signature | new pattern matches | `bun test test/scan.test.ts -t "custom pattern"` | derived: extensibility |  |  |
+| ISC-25 | bun-test | one row per proxied call with all required fields | exactly 1 row, 7 fields | `bun test test/log.test.ts -t "row per call"` | literal |  |  |
+| ISC-26 | bun-test | blocked call row says blocked and nothing crosses | verdict blocked, no result | `bun test test/log.test.ts -t "blocked row"` | literal |  |  |
+| ISC-27 | bun-test | concurrent writers do not corrupt existing lines | 0 torn lines | `bun test test/log.test.ts -t "append only"` | derived: integrity |  |  |
+| ISC-28 | bun-test | rotation at the cap records a rotation row | no silent drop | `bun test test/log.test.ts -t "rotation"` | derived: integrity |  |  |
+| ISC-29 | bun-test | tail prints the last N rows as JSON | N lines, valid JSON, exit 0 | `bun test test/log.test.ts -t "tail"` | literal |  |  |
+| ISC-30 | bun-test | built-in corpus is fully blocked in enforce mode | N/N blocked | `bun test test/verify.test.ts -t "corpus blocked"` | literal | critical |  |
+| ISC-31 | bun-test | fixture speaks real MCP over stdio | pass-through test against fixture | `bun test test/verify.test.ts -t "fixture is real MCP"` | literal |  |  |
+| ISC-32 | manual | timed clean-machine quickstart | ≤ 300s | README quickstart run on a fresh container | derived: adoption |  |  |
+| ISC-33 | bash | no outbound connections during verify | 0 | `bash scripts/verify-egress.sh` | literal |  |  |
+| ISC-34 | bun-test | malformed line writes a passthrough row | row present | `bun test test/transport.test.ts -t "malformed log row"` | literal |  |  |
+| ISC-35 | bun-test | exit class matches the wrapped server | same class | `bun test test/transport.test.ts -t "exit class"` | literal |  |  |
+| ISC-36 | bun-test | refused call writes a blocked row | row present | `bun test test/policy.test.ts -t "refusal row"` | literal |  |  |
+| ISC-37 | bun-test | check report names each defect class | all three classes named | `bun test test/policy.test.ts -t "defect classes"` | derived: diagnosability |  |  |
+| ISC-38 | bun-test | observe match is flagged in the log | row present | `bun test test/scan.test.ts -t "observe log row"` | literal |  |  |
+| ISC-39 | bun-test | server→client request denied by default | denied with a row | `bun test test/policy.test.ts -t "server requests"` | literal |  |  |
+| ISC-40 | bun-test | encoded corpus variants are caught | N/N caught | `bun test test/scan.test.ts -t "normalization"` | derived: evasion | critical |  |
+| ISC-41 | bash | no immunity claim in verify or README | 0 matches | `bash scripts/claim-audit.sh` | derived: honesty |  |  |
+| ISC-42 | bun-test | default modes enforce descriptions and observe results | description blocked, result flagged | `bun test test/scan.test.ts -t "default modes"` | literal |  |  |
+| ISC-43 | bun-test | secret-shaped value is redacted in the log | absent verbatim | `bun test test/log.test.ts -t "redaction"` | literal | critical |  |
+| ISC-44 | bun-test | hash chain detects a removed or inserted row | verify exits non-zero | `bun test test/log.test.ts -t "hash chain"` | derived: tamper-evidence |  |  |
+| ISC-45 | bash | log file mode is 0600 | `-rw-------` | `bash scripts/log-mode-check.sh` | derived: secret-hygiene |  |  |
+| ISC-46 | bun-test | internal error fails closed | no content crosses | `bun test test/failclosed.test.ts` | derived: safety | critical |  |
+| ISC-47 | bash | host-filter docs never say egress or DLP | 0 matches | `bash scripts/claim-audit.sh` | derived: honesty |  |  |
+| ISC-48 | bash | README states the traverse-only boundary | statement present | `bash scripts/claim-audit.sh` | derived: honesty |  |  |
+| ISC-49 | bun-test | refused server request writes a row with the method | row present | `bun test test/policy.test.ts -t "server request row"` | literal |  |  |
+| ISC-50 | bun-test | internal failure writes a failure-class row | row present | `bun test test/failclosed.test.ts -t "failure row"` | literal |  |  |
+
+## Harness
+
+```yaml
+surface: cli
+targets:
+  local: "stdio://fixtures/everything-server"
+launch: bun run src/cli.ts wrap --policy fixtures/policies/demo.json -- bun run fixtures/everything-server.ts
+ready: bun scripts/harness-ready.ts
+ready_timeout: 20s
+doctor: bun scripts/doctor.ts
+drive: pty
+identity: none — no sign-in; the harness runs as the local user
+isolation: serial
+evidence: ./.harness/evidence
+teardown: bun scripts/teardown.ts
+```
+
+A harness that has never run is a draft: it counts only after one full pass (ISC-5).
+
+## Extraction
+
+| provenance | candidates | isc | fog | oos | killed |
+|------------|-----------:|----:|----:|----:|-------:|
+| instruction | 8 | 7 | 0 | 0 | 1 |
+| doctrine | 1 | 1 | 0 | 0 | 0 |
+| prior-decision | 3 | 3 | 0 | 0 | 0 |
+| exemplar-observed | 3 | 2 | 1 | 0 | 0 |
+| category-standard | 22 | 14 | 1 | 6 | 1 |
+| corpus-preference | 2 | 2 | 0 | 0 | 0 |
+| hypothesis | 7 | 6 | 1 | 0 | 0 |
+| absence | 7 | 6 | 0 | 1 | 0 |
+| **total** | **53** | **41** | **3** | **7** | **2** |
+
+Comparator role: `adapt — mcpbait`.
+
+## Decisions
+
+- 2026-12-03 12:25: TypeScript on Bun chosen over the issue's "Python (uv), FastAPI" because the LifeOS operating rule mandates TypeScript for this tree and FastAPI is irrelevant to a stdio proxy. The principal's issue line is the literal record; this row is why the derived stack differs.
+- 2026-12-03 12:25: stdio wrapper chosen over an HTTP reverse proxy for v0.1, because the common local MCP client path is stdio and one transport can be made right.
+- 2026-12-03 12:25: both-direction scanning chosen because server-originated tool definitions and results are the main mcpbait path; argument scanning covers the opposite direction.
+- 2026-12-03 12:25: `principal_stated_goal` preserved verbatim from issue #1; L3 is the derived destination and does not narrow it.
+- 2026-12-03 12:25: python/fastapi candidate C-6 killed; the stack question is recorded here rather than raised again as an ambiguity question.
+- 2026-12-03 12:25: drift check DEFERRED, not passed — the verifier returned `model_not_in_accessible_catalog` for the Codex lane. The ladder passes `IsaLadder.ts check` and `ISAGate.ts` reports 0 hard violations; the criteria-to-L3 agreement is unverified until the verifier lane is available.
+- 2026-12-03 12:45: absence review returned 7 findings; 6 became ISCs (39-44, 46) and one is out of scope (A-2), with the fence boundary made explicit in the README (ISC-48).
+- 2026-12-03 12:45: default mode split by direction — descriptions enforced, results and arguments observed — because a security researcher's own reading material contains injection-shaped text and a default block would break ordinary work (A-4).
+- 2026-12-03 12:45: the log redacts by default and hash-chains, because a verbatim replay record is a secret store and a tamper target (A-5).
+- 2026-12-03 12:45: the fence fails closed on internal error even when that can take every wrapped agent down; a silent fail-open is the worse failure (A-7).
+
+## Verification
+
+- ISC-1: clean `rm -rf dist && bun run build` exits 0, `dist/mcpfence` executable (2026-12-03).
+- ISC-2: `./dist/mcpfence --version` → `mcpfence 0.1.0 (06f1706)` (2026-12-03).
+- ISC-4: 20 launches, measured p95 17.3ms against a 100ms budget (2026-12-03).
+- ISC-6: `test/transport.test.ts` initialize transparency, capabilities deep-equal (2026-12-03).
+- ISC-7: `test/transport.test.ts` tools/list raw-line equality (2026-12-03).
+- ISC-8: `test/transport.test.ts` allowed call byte-identical result (2026-12-03).
+- ISC-9: `test/transport.test.ts` stderr marker absent from stdout (2026-12-03).
+- ISC-10: `test/transport.test.ts` client and server garbage, proxy survives (2026-12-03).
+- ISC-11: `test/transport.test.ts` child PID dead after client EOF (2026-12-03).
+- ISC-12: `test/transport.test.ts` string and numeric ids, fast/slow reorder routed (2026-12-03).
+- ISC-13: `test/policy.test.ts` no policy refuses every call, initialize passes (2026-12-03).
+- ISC-14: `test/policy.test.ts` counter unchanged for an undeclared tool (2026-12-03).
+- ISC-15: `test/policy.test.ts` declared tool forwarded (2026-12-03).
+- ISC-16: `test/policy.test.ts` `*.example.com` matches a.example.com, rejects example.com and a.b.example.com (2026-12-03).
+- ISC-17: `test/policy.test.ts` invalid policy exits non-zero (2026-12-03).
+- ISC-18: `test/policy.test.ts` ghp_ token and PEM header rejected, never echoed (2026-12-03).
+- ISC-35: `test/transport.test.ts` child exit 7 → proxy exit 7 (2026-12-03).
+- ISC-37: `test/policy.test.ts` report names duplicate tool, malformed entry, unknown key (2026-12-03).
+- ISC-39: `test/policy.test.ts` sampling/createMessage denied by default, enabled by policy (2026-12-03).
+
+## Articulation Log
+
+### 2026-12-03 12:46 · restate — direction approved
+Q: Revize L3/L2 onaylıyor musun? → A: "onaylıyorum". The ladder as revised after the absence review stands; build proceeds against ISC-1..ISC-50, first slice F1 ProxyTransport + F2 Policy.
+
+### 2026-12-03 12:25 · direction round — scaffold
+Q: Transport layer for v0.1? → A: stdio wrapper (recommended; accepted).
+Q: Scan direction? → A: both directions (recommended; accepted). Challenge named: remote HTTP servers may carry more exposure; principal held stdio.
+Q: What counts as v0.1 done? → A: full slice — proxy, allowlist, host filter, log, both-direction scan, tests, mcpbait verification, README (recommended; accepted).
