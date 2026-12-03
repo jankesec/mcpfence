@@ -143,6 +143,19 @@ export class Session {
     this.proc.stdin.flush();
   }
 
+  writeRaw(text: string): void {
+    this.proc.stdin.write(text);
+    this.proc.stdin.flush();
+  }
+
+  endStdin(): void {
+    try {
+      this.proc.stdin.end();
+    } catch {
+      /* ignore */
+    }
+  }
+
   readStdout(timeoutMs = 5000): Promise<string | null> {
     return this.read("stdout", timeoutMs);
   }

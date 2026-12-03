@@ -31,7 +31,11 @@ const REQUEST_KEYS = ["sampling/createMessage", "elicitation", "roots"];
 const MODES = ["enforce", "observe"];
 
 // Matches common secret token prefixes (GitHub, Slack, AWS) and PEM headers.
-const SECRET_RE = /(sk|ghp|gho|xox[bap]|AKIA)[_A-Za-z0-9-]{16,}/;
+// The prefix is anchored to a token boundary — preceded by start-of-string or a
+// non-word character — so an ordinary hyphenated word that merely contains
+// "sk" mid-word ("risk-assessment-body", "disk-usage-monitoring-tool",
+// "task-management-application") is not flagged.
+const SECRET_RE = /(^|[^_A-Za-z0-9])(sk|ghp|gho|xox[bap]|AKIA)[_A-Za-z0-9-]{16,}/;
 const PEM_RE = /-----BEGIN [A-Z0-9 ]*-----/i;
 
 export function emptyPolicy(): Policy {
@@ -80,10 +84,16 @@ export function parseAndValidate(raw: string): PolicyLoad {
   const root = obj as Record<string, unknown>;
   const defects: Defect[] = [];
 
+  // Secret-shaped keys are rejected and never echoed. Compute them first so the
+  // schema walk below never echoes one (e.g. in an "unknown key" message).
+  const allKeys: string[] = [];
+  collectKeys(obj, allKeys);
+  const secretKeySet = new Set(allKeys.filter(isSecret));
+
   for (const key of Object.keys(root)) {
-    if (!TOP_KEYS.includes(key)) {
-      defects.push({ class: "unknown key", path: key, message: `unknown key "${key}"` });
-    }
+    if (TOP_KEYS.includes(key)) continue;
+    if (secretKeySet.has(key)) continue; // reported by the secret scan
+    defects.push({ class: "unknown key", path: key, message: `unknown key "${key}"` });
   }
 
   // defaultMode (validated here; consumed by the injection-scan slice F3).
@@ -94,17 +104,17 @@ export function parseAndValidate(raw: string): PolicyLoad {
     } else {
       const d = dm as Record<string, unknown>;
       for (const key of Object.keys(d)) {
-        if (!MODE_KEYS.includes(key)) {
-          defects.push({ class: "unknown key", path: `defaultMode.${key}`, message: `unknown key "${key}" in defaultMode` });
-        } else {
+        if (MODE_KEYS.includes(key)) {
           const value = d[key];
           if (typeof value !== "string" || !MODES.includes(value)) {
             defects.push({
               class: "malformed entry",
-              path: `defaultMode.${key}`,
-              message: `defaultMode.${key} must be "enforce" or "observe"`,
+              path: `defaultMode.${safeKey(key)}`,
+              message: `defaultMode.${safeKey(key)} must be "enforce" or "observe"`,
             });
           }
+        } else if (!secretKeySet.has(key)) {
+          defects.push({ class: "unknown key", path: `defaultMode.${safeKey(key)}`, message: `unknown key "${safeKey(key)}" in defaultMode` });
         }
       }
     }
@@ -117,23 +127,24 @@ export function parseAndValidate(raw: string): PolicyLoad {
       defects.push({ class: "malformed entry", path: "tools", message: "tools must be an object" });
     } else {
       for (const [name, entry] of Object.entries(tools as Record<string, unknown>)) {
+        const displayName = safeKey(name);
         if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
-          defects.push({ class: "malformed entry", path: `tools.${name}`, message: `tool "${name}" entry must be an object` });
+          defects.push({ class: "malformed entry", path: `tools.${displayName}`, message: `tool "${displayName}" entry must be an object` });
           continue;
         }
         const e = entry as Record<string, unknown>;
         for (const key of Object.keys(e)) {
-          if (!TOOL_ENTRY_KEYS.includes(key)) {
-            defects.push({ class: "unknown key", path: `tools.${name}.${key}`, message: `unknown key "${key}" in tool "${name}"` });
-          }
+          if (TOOL_ENTRY_KEYS.includes(key)) continue;
+          if (secretKeySet.has(key)) continue;
+          defects.push({ class: "unknown key", path: `tools.${displayName}.${key}`, message: `unknown key "${key}" in tool "${displayName}"` });
         }
         if ("hosts" in e) {
           const hosts = e.hosts;
           if (!Array.isArray(hosts) || hosts.some((h) => typeof h !== "string")) {
             defects.push({
               class: "malformed entry",
-              path: `tools.${name}.hosts`,
-              message: `tool "${name}" hosts must be an array of strings`,
+              path: `tools.${displayName}.hosts`,
+              message: `tool "${displayName}" hosts must be an array of strings`,
             });
           }
         }
@@ -149,10 +160,12 @@ export function parseAndValidate(raw: string): PolicyLoad {
     } else {
       const r = requests as Record<string, unknown>;
       for (const key of Object.keys(r)) {
-        if (!REQUEST_KEYS.includes(key)) {
-          defects.push({ class: "unknown key", path: `requests.${key}`, message: `unknown key "${key}" in requests` });
-        } else if (typeof r[key] !== "boolean") {
-          defects.push({ class: "malformed entry", path: `requests.${key}`, message: `requests.${key} must be a boolean` });
+        if (REQUEST_KEYS.includes(key)) {
+          if (typeof r[key] !== "boolean") {
+            defects.push({ class: "malformed entry", path: `requests.${key}`, message: `requests.${key} must be a boolean` });
+          }
+        } else if (!secretKeySet.has(key)) {
+          defects.push({ class: "unknown key", path: `requests.${safeKey(key)}`, message: `unknown key "${safeKey(key)}" in requests` });
         }
       }
     }
@@ -161,11 +174,16 @@ export function parseAndValidate(raw: string): PolicyLoad {
   // Duplicate keys collapse silently in JSON.parse, so detect them on the raw
   // text (a tool declared twice is the canonical case).
   for (const d of detectDuplicateKeys(raw)) {
-    defects.push({ class: "duplicate tool", path: d.key, message: `duplicate key "${d.key}"` });
+    defects.push({ class: "duplicate tool", path: safeKey(d.key), message: `duplicate key "${safeKey(d.key)}"` });
   }
 
-  // Secret-shaped values: rejected and never echoed. Only the class and path
-  // are reported; the value itself never reaches the report.
+  // Secret-shaped keys: rejected and never echoed.
+  for (const _ of secretKeySet) {
+    defects.push({ class: "secret-shaped key", path: "$", message: "secret-shaped key detected" });
+  }
+
+  // Secret-shaped values: rejected and never echoed. Paths redact secret keys
+  // so no secret text reaches the report.
   const strings: { value: string; path: string }[] = [];
   collectStringValues(obj, "", strings);
   for (const s of strings) {
@@ -175,6 +193,10 @@ export function parseAndValidate(raw: string): PolicyLoad {
   }
 
   return { policy: normalize(root), defects };
+}
+
+function safeKey(key: string): string {
+  return isSecret(key) ? "(redacted)" : key;
 }
 
 function normalize(root: Record<string, unknown>): Policy {
@@ -205,6 +227,19 @@ function normalize(root: Record<string, unknown>): Policy {
   return policy;
 }
 
+function collectKeys(v: unknown, out: string[]): void {
+  if (Array.isArray(v)) {
+    for (const e of v) collectKeys(e, out);
+    return;
+  }
+  if (v !== null && typeof v === "object") {
+    for (const [k, e] of Object.entries(v as Record<string, unknown>)) {
+      out.push(k);
+      collectKeys(e, out);
+    }
+  }
+}
+
 function collectStringValues(v: unknown, path: string, out: { value: string; path: string }[]): void {
   if (typeof v === "string") {
     out.push({ value: v, path });
@@ -216,7 +251,8 @@ function collectStringValues(v: unknown, path: string, out: { value: string; pat
   }
   if (v !== null && typeof v === "object") {
     for (const [k, e] of Object.entries(v as Record<string, unknown>)) {
-      collectStringValues(e, path ? `${path}.${k}` : k, out);
+      const seg = safeKey(k);
+      collectStringValues(e, path ? `${path}.${seg}` : seg, out);
     }
   }
 }

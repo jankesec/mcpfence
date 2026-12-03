@@ -12,7 +12,7 @@ import {
 } from "./helpers";
 
 describe("transport", () => {
-  test("initialize transparency (ISC-6)", async () => {
+  test("initialize transparency: capabilities match a direct connection (ISC-6)", async () => {
     const direct = spawnSession(fixtureCmd);
     let directResult: any;
     try {
@@ -30,7 +30,7 @@ describe("transport", () => {
     });
   });
 
-  test("tools/list byte-identical (ISC-7)", async () => {
+  test("tools list passthrough: byte-identical (ISC-7)", async () => {
     const direct = spawnSession(fixtureCmd);
     let directLine: string | null = null;
     try {
@@ -51,7 +51,7 @@ describe("transport", () => {
     });
   });
 
-  test("allowed tools/call result unmodified (ISC-8)", async () => {
+  test("allowed call: result unmodified (ISC-8)", async () => {
     const direct = spawnSession(fixtureCmd);
     let directLine: string | null = null;
     try {
@@ -72,7 +72,7 @@ describe("transport", () => {
     });
   });
 
-  test("server stderr never on stdout (ISC-9)", async () => {
+  test("stderr separation: server stderr never on stdout (ISC-9)", async () => {
     const policy = writePolicy({ tools: { echo: {} }, requests: {} });
     await withSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd], async (s) => {
       await init(s);
@@ -86,7 +86,7 @@ describe("transport", () => {
     });
   });
 
-  test("malformed JSON-RPC from client passed through (ISC-10)", async () => {
+  test("malformed input: client garbage passed through without crash (ISC-10)", async () => {
     const policy = writePolicy({ tools: { echo: {} }, requests: {} });
     await withSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd], async (s) => {
       await init(s);
@@ -97,7 +97,7 @@ describe("transport", () => {
     });
   });
 
-  test("malformed line from server passed through (ISC-10)", async () => {
+  test("malformed input: server garbage passed through without crash (ISC-10)", async () => {
     const policy = writePolicy({ tools: { echo: {} }, requests: {} });
     await withSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd], async (s) => {
       await init(s);
@@ -110,7 +110,7 @@ describe("transport", () => {
     });
   });
 
-  test("client EOF stops child, no orphan (ISC-11)", async () => {
+  test("shutdown: client EOF stops child, no orphan (ISC-11)", async () => {
     const policy = writePolicy({ tools: { echo: {} }, requests: {} });
     const s = spawnSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd]);
     let exitCode = -1;
@@ -131,26 +131,33 @@ describe("transport", () => {
     if (pid > 0) expect(isAlive(pid)).toBe(false);
   });
 
-  test("out-of-order responses routed by id (ISC-12)", async () => {
+  test("concurrency: out-of-order responses matched by id (ISC-12)", async () => {
     const policy = writePolicy({ tools: { echo: {}, slow_echo: {} }, requests: {} });
     await withSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd], async (s) => {
       await init(s);
-      s.writeLine(rpc("slow", "tools/call", { name: "slow_echo", arguments: { text: "slow" } }));
-      s.writeLine(rpc("fast", "tools/call", { name: "echo", arguments: { text: "fast" } }));
-      const first = await s.readJsonUntil((o) => o.result !== undefined);
-      const second = await s.readJsonUntil((o) => o.result !== undefined);
-      expect(first.id).toBe("fast");
-      expect(second.id).toBe("slow");
-      const byId = new Map<string, string>([
-        [first.id, first.result.content[0].text],
-        [second.id, second.result.content[0].text],
-      ]);
-      expect(byId.get("slow")).toBe("slow");
-      expect(byId.get("fast")).toBe("fast");
+      // numeric and string ids, sent concurrently; counter is undeclared and
+      // must come back as an error, which a bare pipe (no policy) would forward.
+      s.writeLine(rpc(101, "tools/call", { name: "echo", arguments: { text: "one" } }));
+      s.writeLine(rpc("two", "tools/call", { name: "slow_echo", arguments: { text: "two" } }));
+      s.writeLine(rpc(303, "tools/call", { name: "counter", arguments: {} }));
+      s.writeLine(rpc("four", "tools/call", { name: "echo", arguments: { text: "four" } }));
+
+      const responses: any[] = [];
+      for (let i = 0; i < 4; i++) {
+        const r = await s.readJsonUntil((o) => o.result !== undefined || o.error !== undefined);
+        expect(r).not.toBeNull();
+        responses.push(r);
+      }
+      const byId = new Map<any, any>(responses.map((r) => [r.id, r]));
+      expect(byId.get(101).result.content[0].text).toBe("one");
+      expect(byId.get("two").result.content[0].text).toBe("two");
+      expect(byId.get("four").result.content[0].text).toBe("four");
+      expect(byId.get(303).error).toBeDefined();
+      expect(byId.get(303).error.message).toContain("counter");
     });
   });
 
-  test("exit code class preserved on shutdown (ISC-35)", async () => {
+  test("exit class: preserved on shutdown (ISC-35)", async () => {
     const policy = writePolicy({ tools: { echo: {} }, requests: {} });
     const s = spawnSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd]);
     let exitCode = -1;
@@ -162,5 +169,38 @@ describe("transport", () => {
       await s.close().catch(() => {});
     }
     expect(exitCode).toBe(7);
+  });
+
+  test("trailing line: final newline-less client line is forwarded (ISC-56)", async () => {
+    const policy = writePolicy({ tools: { echo: {} }, requests: {} });
+    const s = spawnSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd]);
+    try {
+      await init(s);
+      s.writeRaw(rpc(80, "tools/call", { name: "echo", arguments: { text: "final" } })); // no trailing newline
+      s.endStdin(); // EOF triggers flush of the trailing buffer
+      const resp = await s.readJsonUntil((o) => o.id === 80);
+      expect(resp.result.content[0].text).toBe("final");
+    } finally {
+      await s.close().catch(() => {});
+    }
+  });
+
+  test("signal teardown: SIGTERM stops the child, no orphan (ISC-58)", async () => {
+    const policy = writePolicy({ tools: { echo: {} }, requests: {} });
+    const s = spawnSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd]);
+    let pid = -1;
+    try {
+      const pidLine = await s.readStderrUntil((l) => l.includes("mcpfence-fixture: pid="));
+      expect(pidLine).not.toBeNull();
+      pid = Number(pidLine!.match(/pid=(\d+)/)![1]);
+      await init(s);
+      process.kill(s.proc.pid, "SIGTERM");
+      await s.proc.exited;
+      await sleep(150);
+      expect(isAlive(pid)).toBe(false);
+    } finally {
+      await s.close().catch(() => {});
+    }
+    if (pid > 0) expect(isAlive(pid)).toBe(false);
   });
 });

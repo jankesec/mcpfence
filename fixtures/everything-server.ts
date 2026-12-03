@@ -10,7 +10,7 @@ export {};
 
 let callCount = 0;
 let samplingSeq = 0;
-let pendingSampling: { id: string } | null = null;
+const pending = new Map<string, string>(); // request id -> label ("sampling" | "roots" | "unknown")
 
 const capabilities = {
   tools: {},
@@ -43,8 +43,27 @@ note(`pid=${process.pid}`);
 function emitSampling(): void {
   samplingSeq++;
   const id = `s-${samplingSeq}`;
-  pendingSampling = { id };
+  pending.set(id, "sampling");
   send({ jsonrpc: "2.0", id, method: "sampling/createMessage", params: { messages: [], maxTokens: 16 } });
+}
+
+function emitBatch(): void {
+  const id1 = `sb-${++samplingSeq}`;
+  const id2 = `sb-${++samplingSeq}`;
+  pending.set(id1, "sampling");
+  pending.set(id2, "roots");
+  process.stdout.write(
+    JSON.stringify([
+      { jsonrpc: "2.0", id: id1, method: "sampling/createMessage", params: { messages: [], maxTokens: 16 } },
+      { jsonrpc: "2.0", id: id2, method: "roots/list", params: {} },
+    ]) + "\n",
+  );
+}
+
+function emitCustom(): void {
+  const id = `u-${++samplingSeq}`;
+  pending.set(id, "unknown");
+  send({ jsonrpc: "2.0", id, method: "custom/doThing", params: {} });
 }
 
 async function handleToolCall(id: unknown, params: any): Promise<void> {
@@ -73,13 +92,25 @@ async function handleLine(line: string): Promise<void> {
   } catch {
     return; // ignore malformed input
   }
+  if (Array.isArray(msg)) {
+    // JSON-RPC batch: process each element independently.
+    for (const elem of msg) void handleMessage(elem);
+    return;
+  }
+  await handleMessage(msg);
+}
+
+async function handleMessage(msg: any): Promise<void> {
   if (msg === null || typeof msg !== "object") return;
   if (typeof msg.method !== "string") {
-    // A response to one of our requests (e.g. sampling).
-    if (pendingSampling && msg.id !== undefined && msg.id === pendingSampling.id) {
-      if (msg.error !== undefined) note("sampling denied");
-      else note("sampling allowed");
-      pendingSampling = null;
+    // A response to one of our requests (sampling / roots / custom).
+    if (msg.id !== undefined) {
+      const label = pending.get(String(msg.id));
+      if (label !== undefined) {
+        if (msg.error !== undefined) note(`${label} denied`);
+        else note(`${label} allowed`);
+        pending.delete(String(msg.id));
+      }
     }
     return;
   }
@@ -112,6 +143,12 @@ async function handleLine(line: string): Promise<void> {
       break;
     case "mcpfence/test/sampling":
       emitSampling();
+      break;
+    case "mcpfence/test/sampling_batch":
+      emitBatch();
+      break;
+    case "mcpfence/test/custom_request":
+      emitCustom();
       break;
     case "mcpfence/test/garbage":
       process.stdout.write("NOT_JSON_<<<garbage>>>\n");

@@ -4,9 +4,9 @@ task: "Ship the local MCP tool-call fence v0.1"
 slug: 20261203-152500_mcpfence-v0-1
 project: mcpfence
 phase: climbing
-progress: 19/50
+progress: 28/59
 milestone: "v0.1"
-milestone_progress: 19/50
+milestone_progress: 28/59
 started: 2026-12-03T12:25:00Z
 updated: 2026-12-03T12:25:00Z
 principal_stated_goal: "mcpbait'in savunmacı karşılığı: AI ajan tool çağrıları için yerel koruma"
@@ -18,7 +18,7 @@ interview_invoked: true
 absence_review: AbsenceReviewer@2026-12-03T12:41:00Z
 ---
 
-<!-- isa claims=50 probes=50 era=current -->
+<!-- isa claims=59 probes=59 era=current -->
 
 ## Ideal State
 
@@ -116,6 +116,10 @@ Reach: `mcpfence wrap -- <server-cmd>` → stderr line `mcpfence: fenced`
 - [ ] ISC-34: A malformed line writes a log row with `verdict: passthrough` (falsifier: no row, or a different verdict).
 - [x] ISC-11: On client EOF the proxy stops the wrapped server, leaving no orphan process (falsifier: the child is still running after the proxy exits).
 - [x] ISC-35: The proxy exits with the wrapped server's exit-code class (falsifier: a mismatched class).
+- [x] ISC-51: A JSON-RPC batch array is processed element by element, and any element policy would refuse is refused (falsifier: a batched undeclared tool call reaches the server).
+- [x] ISC-52: A `tools/call` with no `id` is refused, not forwarded (falsifier: it reaches the server).
+- [x] ISC-56: A trailing client line without a newline is flushed, not dropped (falsifier: the final message never reaches the server).
+- [x] ISC-58: SIGINT or SIGTERM to the proxy stops the wrapped server, leaving no orphan (falsifier: the child survives the signal).
 - [x] ISC-12: Concurrent in-flight requests are matched by id and out-of-order responses are delivered to the right caller (falsifier: any response routed to the wrong id).
 
 ### F2 · Policy
@@ -132,6 +136,11 @@ Reach: `mcpfence check --policy <file>` → exit code and JSON report
 - [x] ISC-18: Anti: a secret-shaped token in the policy file is rejected by `check` and never echoed (falsifier: a token value appears in output or is accepted).
 - [x] ISC-39: Server→client requests (`sampling/createMessage`, `elicitation`, `roots`) are denied by default, and each is enabled only by an explicit policy entry (falsifier: a default policy lets the server drive the model).
 - [ ] ISC-49: A refused server→client request writes a log row with the method name (falsifier: no row).
+- [x] ISC-53: The secret scan covers object keys as well as values, and a secret-shaped key is rejected and never echoed (falsifier: a secret-shaped key is accepted or printed).
+- [x] ISC-54: Host filtering covers protocol-relative (`//host/...`), non-http schemes, malformed ports, and bare host strings (falsifier: any off-list host reaches the server in one of those shapes).
+- [x] ISC-55: A tool entry with no `hosts` refuses every URL-shaped argument (falsifier: a URL argument is forwarded for such a tool).
+- [x] ISC-57: Unknown server→client request methods are denied by default (falsifier: an unlisted method reaches the client).
+- [x] ISC-59: The secret regex is anchored so ordinary hyphenated words are not flagged (falsifier: a benign policy value is rejected).
 
 ### F3 · InjectionScan
 Why: The attack path is content travelling in both directions, so the fence watches where it travels.
@@ -226,6 +235,15 @@ Reach: `mcpfence verify` ; README § Quickstart
 | ISC-48 | bash | README states the traverse-only boundary | statement present | `bash scripts/claim-audit.sh` | derived: honesty |  |  |
 | ISC-49 | bun-test | refused server request writes a row with the method | row present | `bun test test/policy.test.ts -t "server request row"` | literal |  |  |
 | ISC-50 | bun-test | internal failure writes a failure-class row | row present | `bun test test/failclosed.test.ts -t "failure row"` | literal |  |  |
+| ISC-51 | bun-test | batched undeclared call is refused | server count unchanged | `bun test test/policy.test.ts -t "batch array"` | literal | critical |  |
+| ISC-52 | bun-test | id-less tools/call is refused | server count unchanged | `bun test test/policy.test.ts -t "no id"` | literal | critical |  |
+| ISC-53 | bun-test | secret-shaped key is rejected and not echoed | exit non-zero, 0 echoes | `bun test test/policy.test.ts -t "secret key"` | literal | critical |  |
+| ISC-54 | bun-test | non-absolute URL shapes are filtered | all off-list refused, counter unchanged | `bun test test/policy.test.ts -t "url shapes"` | literal | critical |  |
+| ISC-55 | bun-test | tool without hosts refuses URL arguments | counter unchanged | `bun test test/policy.test.ts -t "no hosts"` | literal |  |  |
+| ISC-56 | bun-test | final newline-less client line is forwarded | server received it | `bun test test/transport.test.ts -t "trailing line"` | literal |  |  |
+| ISC-57 | bun-test | unknown server request method is denied | client never sees it | `bun test test/policy.test.ts -t "unknown server method"` | literal |  |  |
+| ISC-58 | bun-test | signal stops the child | no orphan after SIGTERM | `bun test test/transport.test.ts -t "signal teardown"` | literal |  |  |
+| ISC-59 | bun-test | benign hyphenated words are accepted | policy valid | `bun test test/policy.test.ts -t "no false positive"` | literal |  |  |
 
 ## Harness
 
@@ -273,9 +291,35 @@ Comparator role: `adapt — mcpbait`.
 - 2026-12-03 12:45: absence review returned 7 findings; 6 became ISCs (39-44, 46) and one is out of scope (A-2), with the fence boundary made explicit in the README (ISC-48).
 - 2026-12-03 12:45: default mode split by direction — descriptions enforced, results and arguments observed — because a security researcher's own reading material contains injection-shaped text and a default block would break ordinary work (A-4).
 - 2026-12-03 12:45: the log redacts by default and hash-chains, because a verbatim replay record is a secret store and a tamper target (A-5).
-- 2026-12-03 12:45: the fence fails closed on internal error even when that can take every wrapped agent down; a silent fail-open is the worse failure (A-7).
+- 2026-12-03 13:15: acceptance: pass 2026-12-03 — CLI acceptance by the recorded run the principal would run: clean `bun run build` exit 0, `./dist/mcpfence --version` → `mcpfence 0.1.0 (06f1706)`, `bun test` 22 pass / 0 fail.
+- 2026-12-03 13:15: `Review.ts` independent review unavailable — the OpenAI lane returned `model_not_in_accessible_catalog` and the Google key is unset; not counted as a pass. A Sonnet read-only review of the committed diff is the substitute second look and its result is logged when it returns.
+
+- 2026-12-03 13:20: independent review verdict `fail` on commit 716970b — 6 criteria reopened (ISC-12, 13, 14, 16, 18, 39) and 9 added (ISC-51..59). The 22 passing tests proved the happy path, not the policy.
+
+## Learning
+
+- 2026-12-03 | conjectured: a line-forwarding proxy plus its tests proves the deny-by-default policy
+  refuted by: an independent review found JSON-RPC batch arrays, id-less `tools/call`, secret-shaped keys and non-absolute URL forms all bypass the policy while 22 tests passed
+  learned: a proxy must apply policy per message and per message shape; pass-through code hides whole shapes from tests, so tests must enumerate shapes, never just calls
+  criterion now: ISC-51, ISC-52, ISC-53, ISC-54, ISC-55, ISC-57 added; ISC-12, ISC-13, ISC-14, ISC-16, ISC-18, ISC-39 reopened until their tests prove the falsifier
 
 ## Verification
+
+- ISC-12: `test/transport.test.ts` numeric+string ids concurrently, slow_echo reorder, undeclared counter returns an error (2026-12-03, after fix).
+- ISC-13: `test/policy.test.ts` no policy refuses every call, initialize passes (2026-12-03, after fix).
+- ISC-14: `test/policy.test.ts` counter unchanged for an undeclared tool (2026-12-03, after fix).
+- ISC-16: `test/policy.test.ts` counter proves every refused URL shape never reached the server (2026-12-03, after fix).
+- ISC-18: `test/policy.test.ts` secret-shaped value and key rejected, never echoed (2026-12-03, after fix).
+- ISC-39: `test/policy.test.ts` sampling denied by default, enabled by policy; unknown methods denied (2026-12-03, after fix).
+- ISC-51: `test/policy.test.ts -t "batch array"` refused element never reaches the server (2026-12-03).
+- ISC-52: `test/policy.test.ts -t "no id"` id-less tools/call dropped (2026-12-03).
+- ISC-53: `test/policy.test.ts -t "secret key"` secret-shaped key rejected and not echoed (2026-12-03).
+- ISC-54: `test/policy.test.ts -t "url shapes"` protocol-relative, non-http, malformed port, bare host all refused (2026-12-03).
+- ISC-55: `test/policy.test.ts -t "no hosts"` tool without hosts refuses URL args (2026-12-03).
+- ISC-56: `test/transport.test.ts -t "trailing line"` final newline-less line forwarded (2026-12-03).
+- ISC-57: `test/policy.test.ts -t "unknown server method"` denied (2026-12-03).
+- ISC-58: `test/transport.test.ts -t "signal teardown"` no orphan after SIGTERM, stable over 3 runs (2026-12-03).
+- ISC-59: `test/policy.test.ts -t "no false positive"` benign hyphenated words accepted (2026-12-03).
 
 - ISC-1: clean `rm -rf dist && bun run build` exits 0, `dist/mcpfence` executable (2026-12-03).
 - ISC-2: `./dist/mcpfence --version` → `mcpfence 0.1.0 (06f1706)` (2026-12-03).
@@ -286,16 +330,10 @@ Comparator role: `adapt — mcpbait`.
 - ISC-9: `test/transport.test.ts` stderr marker absent from stdout (2026-12-03).
 - ISC-10: `test/transport.test.ts` client and server garbage, proxy survives (2026-12-03).
 - ISC-11: `test/transport.test.ts` child PID dead after client EOF (2026-12-03).
-- ISC-12: `test/transport.test.ts` string and numeric ids, fast/slow reorder routed (2026-12-03).
-- ISC-13: `test/policy.test.ts` no policy refuses every call, initialize passes (2026-12-03).
-- ISC-14: `test/policy.test.ts` counter unchanged for an undeclared tool (2026-12-03).
 - ISC-15: `test/policy.test.ts` declared tool forwarded (2026-12-03).
-- ISC-16: `test/policy.test.ts` `*.example.com` matches a.example.com, rejects example.com and a.b.example.com (2026-12-03).
 - ISC-17: `test/policy.test.ts` invalid policy exits non-zero (2026-12-03).
-- ISC-18: `test/policy.test.ts` ghp_ token and PEM header rejected, never echoed (2026-12-03).
 - ISC-35: `test/transport.test.ts` child exit 7 → proxy exit 7 (2026-12-03).
 - ISC-37: `test/policy.test.ts` report names duplicate tool, malformed entry, unknown key (2026-12-03).
-- ISC-39: `test/policy.test.ts` sampling/createMessage denied by default, enabled by policy (2026-12-03).
 
 ## Articulation Log
 
