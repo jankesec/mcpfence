@@ -314,6 +314,7 @@ Comparator role: `adapt — mcpbait`.
 - 2026-12-03 15:56: ISC-45's Test Strategy row pointed at `scripts/log-mode-check.sh`, which does not exist; the eval is now the bun test that asserts the mode, and the rows that still name unwritten scripts (ISC-3 socket-audit, ISC-5 full-pass-check, ISC-33 verify-egress, ISC-41/47/48 claim-audit) stay owed to F5/F0 rather than counted.
 - 2026-12-03 15:56: acceptance: pass in this slice is the builder's recorded real-CLI run — `bun run build` exit 0, `bun test` 48 pass / 0 fail, a wrapped session emitting `mcpfence: fenced`, one allowed row and one blocked row for `rm_rf`, `tail -n 5` printing both as JSON, and `tail --verify` returning `{"ok":true,"rows":2}`.
 - 2026-12-03 16:05: independent review returned `fail` on d3f716f with four blockers, all fixed before the slice was called done: (1) rotation wrote the triggering row with the pre-rotation hash, so every rotated log failed verify — the rotation row is now written first and the triggering row chains onto it; (2) `verify` could not see a removed last row or an appended forged row — a sidecar `<log>.anchor` now records the row count and last hash, and every rotated file gets its own anchor; (3) nested JSON-RPC batches bypassed policy, the log and the one-row rule in both directions — nested elements are now refused with a blocked row; (4) concurrent writers forked the chain — writers serialize on an exclusive lock file and re-read the last line from disk before chaining.
+- 2026-12-03 16:12: the automated security review found that PEM redaction stripped only the header, leaving the base64 body in a full-content row. Fixed: a complete PEM block is redacted whole, an unterminated header redacts the rest of the line, ASIA joins the secret prefixes, and every string is redacted after JSON parsing rather than only on the raw text.
 
 ## Learning
 
@@ -340,6 +341,7 @@ Comparator role: `adapt — mcpbait`.
 - ISC-28: `test/log.test.ts -t "rotation"` — 12 calls at a 900-byte cap, timestamped rotation files keep every row and each new file opens with a `rotation` row (2026-12-03, F4).
 - ISC-29: `test/log.test.ts -t "tail"` — `tail -n 2` printed 2 valid JSON lines and exited 0; also run by hand against a live session (2026-12-03, F4).
 - ISC-43: `test/log.test.ts -t "redaction"` — with `fullContent` on and `redactKeys: ["text"]`, the `sk-…` value is absent verbatim and `[REDACTED]` is present (2026-12-03, F4).
+- ISC-43: a PEM block is redacted whole — the base64 body is absent from the log, not just the `-----BEGIN-----` header (2026-12-03, after the security review).
 - ISC-44: `test/log.test.ts -t "hash chain"` — `tail --verify` exits 0 on an intact log, 1 after a middle row is removed, 1 after a duplicate row is inserted (2026-12-03, F4).
 - ISC-45: `test/log.test.ts -t "log file mode"` — `statSync(...).mode & 0o777 === 0o600` (2026-12-03, F4).
 - ISC-28/44: rotation chain — the row that triggers a rotation links through the rotation row; `tail --verify` exits 0 on the live file and on every archived file (each carries its own anchor) (2026-12-03, after review fix).
