@@ -355,12 +355,15 @@ export function verifyLogFile(path: string): VerifyResult {
       readLogLines(path).filter((l) => l.trim().length > 0),
       readAnchor(path),
     );
-  // A read-only directory cannot hold a lock file; verify without it rather
-  // than crash. The lock only protects against a live writer's race.
+  // Only a permission error means "this location cannot hold a lock" — the
+  // read-only archive case. A timeout or a full disk keeps a live writer
+  // possible, so it surfaces to the caller instead of a silent lock-free read.
   try {
     return withLogLock(path, read);
-  } catch {
-    return read();
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "EACCES" || code === "EROFS" || code === "EPERM") return read();
+    throw err;
   }
 }
 

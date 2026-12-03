@@ -41,7 +41,13 @@ function runTail(args: string[]): number {
   const lines = readLogLines(logPath).filter((l) => l.trim().length > 0);
 
   if (args.includes("--verify")) {
-    const result = verifyLogFile(logPath);
+    let result: { ok: boolean; rows: number; error?: string };
+    try {
+      result = verifyLogFile(logPath);
+    } catch (err) {
+      // A failure to even read the record is a verdict, not a stack trace.
+      result = { ok: false, rows: 0, error: `verify failed: ${(err as Error).message}` };
+    }
     process.stdout.write(JSON.stringify(result) + "\n");
     return result.ok ? 0 : 1;
   }
