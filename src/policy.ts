@@ -12,6 +12,7 @@ export interface Policy {
     elicitation: boolean;
     roots: boolean;
   };
+  batchTimeoutMs: number;
 }
 
 export interface Defect {
@@ -25,7 +26,7 @@ export interface PolicyLoad {
   defects: Defect[];
 }
 
-const TOP_KEYS = ["defaultMode", "tools", "requests"];
+const TOP_KEYS = ["defaultMode", "tools", "requests", "batchTimeoutMs"];
 const MODE_KEYS = ["descriptions", "results", "arguments"];
 const TOOL_ENTRY_KEYS = ["hosts", "urlArgs"];
 const REQUEST_KEYS = ["sampling/createMessage", "elicitation", "roots"];
@@ -43,6 +44,7 @@ export function emptyPolicy(): Policy {
   return {
     tools: {},
     requests: { "sampling/createMessage": false, elicitation: false, roots: false },
+    batchTimeoutMs: 30000,
   };
 }
 
@@ -159,13 +161,20 @@ export function parseAndValidate(raw: string): PolicyLoad {
             });
           }
         }
-        // Host filtering applies only to declared urlArgs; a tool that declares
-        // urlArgs without a hosts allowlist is unsafe by construction.
+        // Host filtering applies only to declared urlArgs; hosts and urlArgs
+        // must be declared together — either both or neither.
         if ("urlArgs" in e && !("hosts" in e)) {
           defects.push({
             class: "malformed entry",
             path: `tools.${displayName}.urlArgs`,
             message: `tool "${displayName}" declares urlArgs without hosts`,
+          });
+        }
+        if ("hosts" in e && !("urlArgs" in e)) {
+          defects.push({
+            class: "malformed entry",
+            path: `tools.${displayName}.hosts`,
+            message: `tool "${displayName}" declares hosts without urlArgs`,
           });
         }
       }
@@ -188,6 +197,14 @@ export function parseAndValidate(raw: string): PolicyLoad {
           defects.push({ class: "unknown key", path: `requests.${safeKey(key)}`, message: `unknown key "${safeKey(key)}" in requests` });
         }
       }
+    }
+  }
+
+  // batchTimeoutMs
+  if ("batchTimeoutMs" in root) {
+    const t = root.batchTimeoutMs;
+    if (typeof t !== "number" || !Number.isFinite(t) || t <= 0) {
+      defects.push({ class: "malformed entry", path: "batchTimeoutMs", message: "batchTimeoutMs must be a positive number" });
     }
   }
 
@@ -245,6 +262,11 @@ function normalize(root: Record<string, unknown>): Policy {
     policy.requests["sampling/createMessage"] = r["sampling/createMessage"] === true;
     policy.requests.elicitation = r.elicitation === true;
     policy.requests.roots = r.roots === true;
+  }
+
+  const t = root.batchTimeoutMs;
+  if (typeof t === "number" && Number.isFinite(t) && t > 0) {
+    policy.batchTimeoutMs = t;
   }
 
   return policy;

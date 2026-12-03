@@ -78,6 +78,11 @@ async function handleToolCall(id: unknown, params: any): Promise<void> {
     send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: String(args.url ?? "") }] } });
   } else if (name === "counter") {
     send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: String(callCount) }] } });
+  } else if (name === "stall") {
+    // Never respond — simulates a server that accepts a call and hangs.
+  } else if (name === "big") {
+    const size = typeof args.size === "number" ? args.size : 32 * 1024 * 1024;
+    send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "x".repeat(size) }] } });
   } else {
     send({ jsonrpc: "2.0", id, error: { code: -32602, message: `Unknown tool: ${name}` } });
   }

@@ -4,9 +4,9 @@ task: "Ship the local MCP tool-call fence v0.1"
 slug: 20261203-152500_mcpfence-v0-1
 project: mcpfence
 phase: climbing
-progress: 30/61
+progress: 31/62
 milestone: "v0.1"
-milestone_progress: 30/61
+milestone_progress: 31/62
 started: 2026-12-03T12:25:00Z
 updated: 2026-12-03T12:25:00Z
 principal_stated_goal: "mcpbait'in savunmacı karşılığı: AI ajan tool çağrıları için yerel koruma"
@@ -18,7 +18,7 @@ interview_invoked: true
 absence_review: AbsenceReviewer@2026-12-03T12:41:00Z
 ---
 
-<!-- isa claims=61 probes=61 era=current -->
+<!-- isa claims=62 probes=62 era=current -->
 
 ## Ideal State
 
@@ -65,6 +65,7 @@ A solo pentester wraps any MCP server with one command, writes a short policy fi
 - **No client authentication.** The fence trusts the local process boundary.
 - **No Windows support in v0.1.** macOS and Linux only.
 - **The wrapped server's own access is not fenced.** mcpfence mediates the wire; a server it spawns keeps its own filesystem and network reach, and a server spawned unwrapped is outside the fence entirely.
+- **No nested URL-argument paths in v0.1.** `urlArgs` covers top-level argument keys only; a URL hidden inside a nested object or array cannot be declared and is not filtered, and the README says so.
 
 ## Principles
 
@@ -83,6 +84,7 @@ A solo pentester wraps any MCP server with one command, writes a short policy fi
 - Added startup before the wrapped server receives `initialize`: ≤ 100ms at p95.
 - No credential values in the policy file; environment passthrough is an allowlist.
 - The log is append-only, local, and rotates at a configured size.
+- The host-filter guarantee is stated against a WHATWG URL parser: a wrapped server that parses URLs with a different implementation is outside it, and it is a reachability declaration, not an egress control (ISC-47).
 - A harness that has never run is a draft (ISAFormat § `## Harness`).
 
 ## Not yet specified
@@ -137,12 +139,13 @@ Reach: `mcpfence check --policy <file>` → exit code and JSON report
 - [x] ISC-39: Server→client requests (`sampling/createMessage`, `elicitation`, `roots`) are denied by default, and each is enabled only by an explicit policy entry (falsifier: a default policy lets the server drive the model).
 - [ ] ISC-49: A refused server→client request writes a log row with the method name (falsifier: no row).
 - [x] ISC-53: The secret scan covers object keys as well as values, and a secret-shaped key is rejected and never echoed (falsifier: a secret-shaped key is accepted or printed).
-- [x] ISC-54: Every value under a declared `urlArgs` key is resolved with WHATWG parsing; an off-list host or an unparseable value is refused, never forwarded (falsifier: an off-list host or an unparseable URL value reaches the server).
-- [x] ISC-55: `check` rejects a tool that declares `urlArgs` without `hosts`, and runtime host filtering applies only to declared `urlArgs` (falsifier: an unsafe policy validates, or a non-URL argument such as `notes.md` is refused as a host).
+- [x] ISC-54: Every value under a declared `urlArgs` key must be a string that resolves with WHATWG parsing to an allowed host; a non-string value, a non-object `arguments`, or an unparseable string is refused, never forwarded, and a missing key is allowed because no URL was passed (falsifier: any such value reaches the server).
+- [x] ISC-55: `check` rejects `urlArgs` without `hosts` and `hosts` without `urlArgs`, and runtime host filtering applies only to declared `urlArgs` (falsifier: an unsafe or inert policy validates, or a non-URL argument such as `notes.md` is refused as a host).
 - [x] ISC-57: Unknown server→client request methods are denied by default (falsifier: an unlisted method reaches the client).
 - [x] ISC-59: The secret regex is anchored so ordinary hyphenated words are not flagged (falsifier: a benign policy value is rejected).
 - [x] ISC-60: After SIGINT or SIGTERM the proxy exits within 2s with the signal's code even when the child ignores the signal, and the child is killed (falsifier: the proxy is still alive after the signal).
-- [x] ISC-61: A batch request always receives a batch response array, with one entry per element (falsifier: a mixed response shape or a missing entry).
+- [x] ISC-61: A batch request always receives a batch response array, with one entry per element, in order, and a refused element's refusal is delivered even when the server stalls on another element (falsifier: a mixed response shape, a missing entry, or a withheld refusal).
+- [x] ISC-62: A 32MB final result from the server is delivered in full with its trailing newline (falsifier: the client receives truncated bytes).
 
 ### F3 · InjectionScan
 Why: The attack path is content travelling in both directions, so the fence watches where it travels.
@@ -247,7 +250,8 @@ Reach: `mcpfence verify` ; README § Quickstart
 | ISC-58 | bun-test | signal stops the child | no orphan after SIGTERM | `bun test test/transport.test.ts -t "signal teardown"` | literal |  |  |
 | ISC-59 | bun-test | benign hyphenated words are accepted | policy valid | `bun test test/policy.test.ts -t "no false positive"` | literal |  |  |
 | ISC-60 | bun-test | signal exits the proxy even when the child ignores it | exit ≤2s, code 143 | `bun test test/transport.test.ts -t "signal exit guarantee"` | literal |  |  |
-| ISC-61 | bun-test | batch request gets a batch response array | one entry per element | `bun test test/policy.test.ts -t "batch response shape"` | literal |  |  |
+| ISC-61 | bun-test | batch response array with refusals delivered under a stalled element | one entry per element, refusal present | `bun test test/policy.test.ts -t "batch response shape"` | literal |  |  |
+| ISC-62 | bun-test | 32MB result delivered in full | byte-length equal, trailing newline | `bun test test/transport.test.ts -t "large result"` | literal |  |  |
 
 ## Harness
 
@@ -301,6 +305,7 @@ Comparator role: `adapt — mcpbait`.
 - 2026-12-03 13:20: independent review verdict `fail` on commit 716970b — 6 criteria reopened (ISC-12, 13, 14, 16, 18, 39) and 9 added (ISC-51..59). The 22 passing tests proved the happy path, not the policy.
 - 2026-12-03 13:40: second review `fail` — the hand-written host parser regressed WHATWG forms. Fix: one parser (`new URL`), never hand-parse; and the no-hosts rule moved to config validation (`urlArgs` requires `hosts`). ISC-16/54/55 reopened, ISC-54/55 reworded, ISC-60/61 added.
 - 2026-12-03 13:55: my own probe leaked `evil.com:8080` and `https://evil.com:99999999/x`; both were treated as "not URL-shaped" after a parse failure. Fix: a declared `urlArgs` key makes every value a URL — unparseable refuses, never forwards. ISC-54 reworded to remove string-sniffing entirely.
+- 2026-12-03 14:10: third review `fail` (narrow) — non-string `urlArgs` values forwarded, `hosts` without `urlArgs` validated inert, and batch refusals withheld behind a stalled element. Fix: type-strict urlArgs, symmetric policy validation, a per-call batch timeout. ISC-54/55/61 reopened, ISC-62 added, and the guarantee is now stated as WHATWG-same-parser only.
 
 ## Learning
 
@@ -316,11 +321,13 @@ Comparator role: `adapt — mcpbait`.
 
 ## Verification
 
+- ISC-54: my probe against the built CLI — array, object, number, null values and non-object `arguments` all refused; allowed host forwarded; missing key forwarded by design (no URL passed) (2026-12-03, fourth fix).
+- ISC-55: `check` rejects `urlArgs` without `hosts` and `hosts` without `urlArgs`; filename args never filtered (2026-12-03, fourth fix).
+- ISC-61: stalled-element batch test — the refusal entry is present in the ordered array under a 300ms timeout (2026-12-03, fourth fix).
+- ISC-62: 32MB result delivered in full with trailing newline; `process.exitCode` + natural exit (2026-12-03, fourth fix).
+
 - ISC-16: `test/policy.test.ts` + my own probe: every refused URL form left the server counter unchanged (2026-12-03, third fix).
-- ISC-54: independent probe against the built CLI — 8/8 review forms refused (`https:evil.com`, `HtTpS:evil.com`, `https:///evil.com`, backslash, userinfo, `evil.com:8080`, bad port, protocol-relative), allowed host forwarded, `leaked=0` (2026-12-03, third fix).
-- ISC-55: `test/policy.test.ts -t "urlArgs config"` rejects urlArgs without hosts; filename args are never filtered (2026-12-03).
 - ISC-60: `test/transport.test.ts -t "signal exit guarantee"` against a SIGTERM-ignoring child (2026-12-03).
-- ISC-61: `test/policy.test.ts -t "batch response shape"` one array, ids [20,21,22] in order (2026-12-03).
 
 - ISC-12: `test/transport.test.ts` numeric+string ids concurrently, slow_echo reorder, undeclared counter returns an error (2026-12-03, after fix).
 - ISC-13: `test/policy.test.ts` no policy refuses every call, initialize passes (2026-12-03, after fix).

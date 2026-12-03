@@ -123,7 +123,7 @@ describe("policy", () => {
   test("secret rejection: value and key secrets rejected, never echoed (ISC-18)", () => {
     const secret = "ghp_" + "A".repeat(40);
 
-    const pv = check(writePolicy({ tools: { echo: { hosts: ["api.example.com", secret] } }, requests: {} }));
+    const pv = check(writePolicy({ tools: { echo: { urlArgs: ["text"], hosts: ["api.example.com", secret] } }, requests: {} }));
     expect(pv.exitCode).not.toBe(0);
     const ov = pv.stdout.toString() + pv.stderr.toString();
     expect(ov).toContain("secret-shaped value");
@@ -262,12 +262,49 @@ describe("policy", () => {
     });
   });
 
-  test("urlArgs config: urlArgs without hosts rejected; file args not hosts (ISC-55)", async () => {
+  test("parser differential: type-strict urlArgs refused (ISC-54)", async () => {
+    const policy = writePolicy({ tools: { fetch_url: { urlArgs: ["url"], hosts: ["a.example.com"] }, counter: {} }, requests: {} });
+    await withSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd], async (s) => {
+      await init(s);
+      expect(await counterValue(s, 1)).toBe(1);
+      // non-string values under a urlArgs key, and non-object arguments, are refused.
+      const cases = [
+        { name: "fetch_url", arguments: { url: ["https://evil.com"] } },
+        { name: "fetch_url", arguments: { url: { href: "https://evil.com" } } },
+        { name: "fetch_url", arguments: { url: 123 } },
+        { name: "fetch_url", arguments: { url: null } },
+        { name: "fetch_url", arguments: ["https://evil.com"] },
+        { name: "fetch_url", arguments: null },
+      ];
+      for (let i = 0; i < cases.length; i++) {
+        s.writeLine(JSON.stringify({ jsonrpc: "2.0", id: 2000 + i, method: "tools/call", params: cases[i] }));
+      }
+      const responses: any[] = [];
+      for (let i = 0; i < cases.length; i++) {
+        const r = await s.readJsonUntil((o) => o.result !== undefined || o.error !== undefined);
+        expect(r).not.toBeNull();
+        responses.push(r);
+      }
+      for (const r of responses) {
+        expect(r.error).toBeDefined();
+      }
+      // counter proves none of them reached the server: only counter calls.
+      expect(await counterValue(s, 2)).toBe(2);
+    });
+  });
+
+  test("urlArgs config: urlArgs/hosts must be both or neither; file args not hosts (ISC-55)", async () => {
     // urlArgs without hosts is an unsafe policy and is rejected.
-    const bad = writePolicy({ tools: { echo: { urlArgs: ["text"] } }, requests: {} });
-    const p = check(bad);
-    expect(p.exitCode).not.toBe(0);
-    expect(p.stdout.toString()).toContain("urlArgs without hosts");
+    const bad1 = writePolicy({ tools: { echo: { urlArgs: ["text"] } }, requests: {} });
+    const p1 = check(bad1);
+    expect(p1.exitCode).not.toBe(0);
+    expect(p1.stdout.toString()).toContain("urlArgs without hosts");
+
+    // hosts without urlArgs is inert and is rejected too.
+    const bad2 = writePolicy({ tools: { echo: { hosts: ["evil.com"] } }, requests: {} });
+    const p2 = check(bad2);
+    expect(p2.exitCode).not.toBe(0);
+    expect(p2.stdout.toString()).toContain("hosts without urlArgs");
 
     // A tool without urlArgs never has a filename argument treated as a host.
     const policy = writePolicy({ tools: { echo: {} }, requests: {} });
@@ -297,7 +334,7 @@ describe("policy", () => {
 
   test("no false positive: benign hyphenated words accepted (ISC-59)", () => {
     const benign = ["risk-assessment-body", "disk-usage-monitoring-tool", "task-management-application"];
-    const p = check(writePolicy({ tools: { echo: { hosts: benign } }, requests: {} }));
+    const p = check(writePolicy({ tools: { echo: { urlArgs: ["text"], hosts: benign } }, requests: {} }));
     expect(p.exitCode).toBe(0);
     const out = p.stdout.toString() + p.stderr.toString();
     expect(out).not.toContain("secret-shaped");
@@ -321,6 +358,31 @@ describe("policy", () => {
       expect(entries[0].result).toBeDefined();
       expect(entries[1].error).toBeDefined();
       expect(entries[2].result).toBeDefined();
+    });
+  });
+
+  test("batch response shape: refusals delivered under a stalled element (ISC-61)", async () => {
+    // A refused element's refusal must be delivered even when another allowed
+    // element stalls (never answers); the per-call timeout resolves the stall.
+    const policy = writePolicy({ tools: { echo: {}, stall: {} }, requests: {}, batchTimeoutMs: 300 });
+    await withSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd], async (s) => {
+      await init(s);
+      const batch = JSON.stringify([
+        { jsonrpc: "2.0", id: 40, method: "tools/call", params: { name: "echo", arguments: { text: "ok" } } },
+        { jsonrpc: "2.0", id: 41, method: "tools/call", params: { name: "fetch_url", arguments: { url: "https://evil.com" } } },
+        { jsonrpc: "2.0", id: 42, method: "tools/call", params: { name: "stall", arguments: {} } },
+      ]);
+      s.writeLine(batch);
+      const rawLine = await s.readStdout(3000);
+      expect(rawLine).not.toBeNull();
+      const entries = JSON.parse(rawLine!) as any[];
+      expect(Array.isArray(entries)).toBe(true);
+      expect(entries.length).toBe(3);
+      expect(entries.map((e) => e.id)).toEqual([40, 41, 42]);
+      expect(entries[0].result).toBeDefined(); // echo answered
+      expect(entries[1].error).toBeDefined(); // fetch_url refusal NOT withheld
+      expect(entries[1].error.message).toContain("fetch_url");
+      expect(entries[2].error).toBeDefined(); // stall timed out
     });
   });
 

@@ -33,6 +33,7 @@ interface BatchSlot {
 interface PendingBatch {
   slots: BatchSlot[];
   remaining: number;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 export interface ProxyOptions {
@@ -45,7 +46,13 @@ function refusal(id: unknown, code: number, message: string): string {
 }
 
 function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    // Unref so a losing race timer does not keep the event loop alive after
+    // the proxy has finished (the child process itself still keeps it alive
+    // while we are waiting for it).
+    if (typeof t.unref === "function") t.unref();
+  });
 }
 
 export async function runProxy(opts: ProxyOptions): Promise<number> {
@@ -68,6 +75,7 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
   let batchSeq = 0;
   const pendingBatches = new Map<number, PendingBatch>();
   const idToBatchSlot = new Map<string, { batch: number; slot: number }>();
+  const batchTimeoutMs = opts.policy?.batchTimeoutMs ?? 30000;
 
   // Signal handling: forward the signal to the child, and if it has not exited
   // within 1s, SIGKILL it; the proxy then exits with the signal's code (143/130)
@@ -148,12 +156,34 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
     pb.slots[loc.slot].response = response;
     pb.remaining--;
     if (pb.remaining === 0) {
+      clearTimeout(pb.timer);
       process.stdout.write(JSON.stringify(pb.slots.map((s) => s.response)) + "\n");
       pendingBatches.delete(loc.batch);
       for (const [k, v] of idToBatchSlot) {
         if (v.batch === loc.batch) idToBatchSlot.delete(k);
       }
     }
+  }
+
+  function finishBatch(batch: number): void {
+    const pb = pendingBatches.get(batch);
+    if (!pb) return;
+    // Fill still-pending allowed slots with a timeout error so a stalled server
+    // can never hide a refusal.
+    for (const slot of pb.slots) {
+      if (slot.kind === "allowed" && slot.response === null) {
+        slot.response = {
+          jsonrpc: "2.0",
+          id: slot.id,
+          error: { code: -32005, message: "mcpfence: timeout waiting for server response" },
+        };
+      }
+    }
+    pendingBatches.delete(batch);
+    for (const [k, v] of idToBatchSlot) {
+      if (v.batch === batch) idToBatchSlot.delete(k);
+    }
+    process.stdout.write(JSON.stringify(pb.slots.map((s) => s.response)) + "\n");
   }
 
   async function handleClientBatch(arr: unknown[], policy: Policy | null): Promise<void> {
@@ -171,7 +201,8 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
 
     if (remaining > 0) {
       const batch = ++batchSeq;
-      pendingBatches.set(batch, { slots, remaining });
+      const timer = setTimeout(() => finishBatch(batch), batchTimeoutMs);
+      pendingBatches.set(batch, { slots, remaining, timer });
       for (let si = 0; si < slots.length; si++) {
         const slot = slots[si];
         if (slot.kind === "allowed") idToBatchSlot.set(idKey(slot.id), { batch, slot: si });
@@ -216,6 +247,12 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
 
   process.removeListener("SIGINT", onSigint);
   process.removeListener("SIGTERM", onSigterm);
+
+  // Drop any pending batch timers so the process can exit naturally (they would
+  // otherwise keep the event loop alive until the timeout).
+  for (const pb of pendingBatches.values()) clearTimeout(pb.timer);
+  pendingBatches.clear();
+  idToBatchSlot.clear();
   void childExited;
 
   return code;
@@ -392,11 +429,19 @@ function isServerRequestAllowed(method: string, policy: Policy | null): boolean 
 // ---------------------------------------------------------------------------
 
 function urlArgsViolation(args: unknown, urlArgs: string[], hosts: string[]): string | null {
-  if (args === null || typeof args !== "object" || Array.isArray(args)) return null;
+  // A missing `arguments` means no URL was passed; a non-object or array
+  // `arguments` is refused outright.
+  if (args === undefined) return null;
+  if (args === null || typeof args !== "object" || Array.isArray(args)) {
+    return `arguments must be an object when urlArgs are declared`;
+  }
   const a = args as Record<string, unknown>;
   for (const key of urlArgs) {
+    if (!(key in a)) continue; // missing key: no URL passed, allowed
     const v = a[key];
-    if (typeof v !== "string") continue;
+    if (typeof v !== "string") {
+      return `argument "${key}" must be a string (got ${describeType(v)})`;
+    }
     let host: string;
     try {
       host = new URL(v).hostname;
@@ -410,6 +455,12 @@ function urlArgsViolation(args: unknown, urlArgs: string[], hosts: string[]): st
     }
   }
   return null;
+}
+
+function describeType(v: unknown): string {
+  if (v === null) return "null";
+  if (Array.isArray(v)) return "array";
+  return typeof v;
 }
 
 function hostAllowed(host: string, entries: string[]): boolean {
@@ -471,7 +522,9 @@ function readClientLines(onExit: Promise<number>): AsyncGenerator<string> {
   onExit.then(() => {
     cancelled = true;
     try {
-      reader.cancel();
+      reader.cancel().catch(() => {
+        /* the stream may already be closed */
+      });
     } catch {
       /* ignore */
     }

@@ -78,23 +78,14 @@ function dispatch(argv: string[]): number | Promise<number> {
   return 2;
 }
 
+// Natural exit via process.exitCode (not process.exit) so Bun flushes every
+// pending stdout write — including a large final result — before the process
+// exits. The event loop then drains on its own.
 const result = dispatch(process.argv);
 if (result instanceof Promise) {
-  void result.then((code) => exit(code));
+  void result.then((code) => {
+    process.exitCode = code;
+  });
 } else {
-  void exit(result);
-}
-
-// Flush process.stdout before process.exit so a large final result is not
-// truncated: Bun writes to a pipe synchronously, so the drain wait is a no-op
-// unless the stream is actually backed up.
-async function exit(code: number): Promise<void> {
-  const s = process.stdout as unknown as {
-    writableNeedDrain?: boolean;
-    once?: (event: string, cb: () => void) => void;
-  };
-  if (s.writableNeedDrain && typeof s.once === "function") {
-    await new Promise<void>((resolve) => s.once!("drain", () => resolve()));
-  }
-  process.exit(code);
+  process.exitCode = result;
 }

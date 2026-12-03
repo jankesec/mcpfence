@@ -9,6 +9,7 @@ import {
   writePolicy,
   sleep,
   isAlive,
+  root,
 } from "./helpers";
 
 describe("transport", () => {
@@ -227,5 +228,57 @@ describe("transport", () => {
       await s.close().catch(() => {});
     }
     if (pid > 0) expect(isAlive(pid)).toBe(false);
+  });
+
+  test("large result: 32MB result delivered in full (ISC-62)", async () => {
+    const policy = writePolicy({ tools: { big: {} }, requests: {} });
+    const proc = Bun.spawn([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+      cwd: root,
+    });
+    try {
+      const size = 32 * 1024 * 1024;
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) + "\n");
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+      proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "big", arguments: { size } } }) + "\n");
+      proc.stdin.flush();
+
+      const reader = proc.stdout.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      let bigLine: string | null = null;
+      let endedWithNewline = false;
+      const deadline = Date.now() + 20000;
+      while (Date.now() < deadline) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        // First newline ends the initialize response; the second ends the big result.
+        const first = buf.indexOf("\n");
+        if (first !== -1) {
+          const rest = buf.slice(first + 1);
+          const second = rest.indexOf("\n");
+          if (second !== -1) {
+            bigLine = rest.slice(0, second);
+            endedWithNewline = true;
+            break;
+          }
+        }
+      }
+      expect(bigLine).not.toBeNull();
+      const obj = JSON.parse(bigLine!) as any;
+      expect(obj.id).toBe(2);
+      expect(obj.result.content[0].text.length).toBe(size);
+      expect(endedWithNewline).toBe(true);
+    } finally {
+      try {
+        proc.stdin.end();
+      } catch {
+        /* ignore */
+      }
+      await proc.exited;
+    }
   });
 });
