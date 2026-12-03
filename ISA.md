@@ -306,6 +306,7 @@ Comparator role: `adapt — mcpbait`.
 - 2026-12-03 13:40: second review `fail` — the hand-written host parser regressed WHATWG forms. Fix: one parser (`new URL`), never hand-parse; and the no-hosts rule moved to config validation (`urlArgs` requires `hosts`). ISC-16/54/55 reopened, ISC-54/55 reworded, ISC-60/61 added.
 - 2026-12-03 13:55: my own probe leaked `evil.com:8080` and `https://evil.com:99999999/x`; both were treated as "not URL-shaped" after a parse failure. Fix: a declared `urlArgs` key makes every value a URL — unparseable refuses, never forwards. ISC-54 reworded to remove string-sniffing entirely.
 - 2026-12-03 14:10: third review `fail` (narrow) — non-string `urlArgs` values forwarded, `hosts` without `urlArgs` validated inert, and batch refusals withheld behind a stalled element. Fix: type-strict urlArgs, symmetric policy validation, a per-call batch timeout. ISC-54/55/61 reopened, ISC-62 added, and the guarantee is now stated as WHATWG-same-parser only.
+- 2026-12-03 14:20: fourth-round review `pass` on bbd11c8 — all earlier findings closed; the only advisory left is 64MB final output losing bytes, well above ISC-62's 32MB and inside the existing fog.
 
 ## Learning
 
@@ -325,6 +326,7 @@ Comparator role: `adapt — mcpbait`.
 - ISC-55: `check` rejects `urlArgs` without `hosts` and `hosts` without `urlArgs`; filename args never filtered (2026-12-03, fourth fix).
 - ISC-61: stalled-element batch test — the refusal entry is present in the ordered array under a 300ms timeout (2026-12-03, fourth fix).
 - ISC-62: 32MB result delivered in full with trailing newline; `process.exitCode` + natural exit (2026-12-03, fourth fix).
+- review: pass bbd11c8 2026-12-03 — independent Sonnet review re-ran the four items with outside probes; no remaining finding in the slice.
 
 - ISC-16: `test/policy.test.ts` + my own probe: every refused URL form left the server counter unchanged (2026-12-03, third fix).
 - ISC-60: `test/transport.test.ts -t "signal exit guarantee"` against a SIGTERM-ignoring child (2026-12-03).
