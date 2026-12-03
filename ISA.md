@@ -234,7 +234,7 @@ Reach: `mcpfence verify` ; README § Quickstart
 | ISC-42 | bun-test | default modes enforce descriptions and observe results | description blocked, result flagged | `bun test test/scan.test.ts -t "default modes"` | literal |  |  |
 | ISC-43 | bun-test | secret-shaped value is redacted in the log | absent verbatim | `bun test test/log.test.ts -t "redaction"` | literal | critical |  |
 | ISC-44 | bun-test | hash chain detects a removed or inserted row | verify exits non-zero | `bun test test/log.test.ts -t "hash chain"` | derived: tamper-evidence |  |  |
-| ISC-45 | bash | log file mode is 0600 | `-rw-------` | `bash scripts/log-mode-check.sh` | derived: secret-hygiene |  |  |
+| ISC-45 | bun-test | log file mode is 0600 | `-rw-------` | `bun test test/log.test.ts -t "log file mode"` | derived: secret-hygiene |  |  |
 | ISC-46 | bun-test | internal error fails closed | no content crosses | `bun test test/failclosed.test.ts` | derived: safety | critical |  |
 | ISC-47 | bash | host-filter docs never say egress or DLP | 0 matches | `bash scripts/claim-audit.sh` | derived: honesty |  |  |
 | ISC-48 | bash | README states the traverse-only boundary | statement present | `bash scripts/claim-audit.sh` | derived: honesty |  |  |
@@ -311,6 +311,7 @@ Comparator role: `adapt — mcpbait`.
 - 2026-12-03 15:55: one row per decision, not per batch: rows are written for each tools/call allow/refuse, each malformed line, and each denied server→client request. `fingerprint` is the SHA-256 of the message bytes; `prev_sha256` is the SHA-256 of the previous line (null on the first), so the chain lives inside the file and `tail --verify` needs no external anchor.
 - 2026-12-03 15:55: rotation files are timestamped and never overwritten, because a `.1` scheme silently destroys the previous rotation when the log turns over twice quickly. A rotation row opens the new file and names the file it replaced.
 - 2026-12-03 15:55: a log-write failure is caught and reported on stderr rather than taking the fence down; the failure-class row ISC-50 asks for lands with the fail-closed slice (F0).
+- 2026-12-03 15:56: ISC-45's Test Strategy row pointed at `scripts/log-mode-check.sh`, which does not exist; the eval is now the bun test that asserts the mode, and the rows that still name unwritten scripts (ISC-3 socket-audit, ISC-5 full-pass-check, ISC-33 verify-egress, ISC-41/47/48 claim-audit) stay owed to F5/F0 rather than counted.
 - 2026-12-03 15:56: acceptance: pass in this slice is the builder's recorded real-CLI run — `bun run build` exit 0, `bun test` 48 pass / 0 fail, a wrapped session emitting `mcpfence: fenced`, one allowed row and one blocked row for `rm_rf`, `tail -n 5` printing both as JSON, and `tail --verify` returning `{"ok":true,"rows":2}`.
 
 ## Learning
