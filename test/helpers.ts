@@ -228,12 +228,10 @@ export class Session {
 }
 
 // Every spawned proxy writes to its own throwaway log unless a test names one,
-// so a test run never touches the principal's real audit log.
+// so a test run never touches the principal's real audit log — even when the
+// shell that launched it has MCPFENCE_LOG_PATH exported.
 export function spawnSession(cmd: string[], opts: { logPath?: string } = {}): Session {
-  const logPath =
-    opts.logPath ??
-    process.env.MCPFENCE_LOG_PATH ??
-    join(mkdtempSync(join(tmpdir(), "mcpfence-log-")), "audit.jsonl");
+  const logPath = opts.logPath ?? join(mkdtempSync(join(tmpdir(), "mcpfence-log-")), "audit.jsonl");
   const proc = Bun.spawn(cmd, {
     stdin: "pipe",
     stdout: "pipe",

@@ -40,8 +40,11 @@ export interface LogConfig {
 }
 
 export const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
-const LOCK_TIMEOUT_MS = 2000;
-const STALE_LOCK_MS = 5000;
+// A live writer holds the lock for microseconds, so a lock older than a second
+// is a crash leftover. The wait budget must exceed the stale window or the
+// first append after a crash cannot recover it in time.
+const STALE_LOCK_MS = 1000;
+const LOCK_TIMEOUT_MS = STALE_LOCK_MS + 1000;
 
 export function defaultLogPath(): string {
   const override = process.env.MCPFENCE_LOG_PATH;
@@ -126,9 +129,14 @@ export class AuditLog {
   private cfg: LogConfig;
 
   constructor(config: Partial<LogConfig> = {}) {
+    // Precedence is env > policy > default, exactly as the ISA decision says:
+    // the environment is the operator's final word on where the record lands.
+    const envPath = process.env.MCPFENCE_LOG_PATH;
+    const envMax = Number(process.env.MCPFENCE_LOG_MAX_BYTES);
     this.cfg = {
-      path: config.path ?? defaultLogPath(),
-      maxBytes: config.maxBytes ?? DEFAULT_MAX_BYTES,
+      path: envPath !== undefined && envPath.length > 0 ? envPath : (config.path ?? defaultLogPath()),
+      maxBytes:
+        Number.isFinite(envMax) && envMax > 0 ? envMax : (config.maxBytes ?? DEFAULT_MAX_BYTES),
       fullContent: config.fullContent ?? false,
       redactKeys: config.redactKeys ?? [],
     };
@@ -342,12 +350,18 @@ export function readAnchor(path: string): Anchor | null {
  */
 export function verifyLogFile(path: string): VerifyResult {
   if (!existsSync(path)) return { ok: false, rows: 0, error: "log not found" };
-  return withLogLock(path, () =>
+  const read = (): VerifyResult =>
     verifyLog(
       readLogLines(path).filter((l) => l.trim().length > 0),
       readAnchor(path),
-    ),
-  );
+    );
+  // A read-only directory cannot hold a lock file; verify without it rather
+  // than crash. The lock only protects against a live writer's race.
+  try {
+    return withLogLock(path, read);
+  } catch {
+    return read();
+  }
 }
 
 /**

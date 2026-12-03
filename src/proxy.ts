@@ -433,9 +433,14 @@ const INTERPRETERS = new Set(["bun", "node", "deno", "tsx", "python", "python3",
 
 function serverIdentity(cmd: string[]): string {
   const first = basename(cmd[0] ?? "server");
-  if (INTERPRETERS.has(first) && cmd.length > 1) {
-    const second = cmd[1]!;
-    return basename(second) || first;
+  if (INTERPRETERS.has(first)) {
+    // Skip interpreter flags: `npx -y <pkg>` names the package, not "-y".
+    for (let i = 1; i < cmd.length; i++) {
+      const arg = cmd[i]!;
+      if (arg.startsWith("-")) continue;
+      if (arg === "run" || arg === "exec") continue;
+      return basename(arg) || first;
+    }
   }
   return first;
 }

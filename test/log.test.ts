@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { cliCmd, fixtureCmd, init, rpc, spawnSession, writePolicy } from "./helpers";
 import { sha256 } from "../src/audit";
 
@@ -247,6 +247,59 @@ describe("audit log", () => {
     });
     writeFileSync(path, intact + forged + "\n");
     expect(tail(["--verify", "--log", path]).exitCode).toBe(1);
+  });
+
+  test("env overrides a policy log path (ISC-25)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "mcpfence-env-"));
+    const envPath = join(dir, "env.jsonl");
+    const policyPath = join(dir, "policy.jsonl");
+    const policy = writePolicy({ tools: { echo: {} }, requests: {}, log: { path: policyPath } });
+    const s = spawnSession(wrap(policy), { logPath: envPath });
+    try {
+      await init(s);
+      s.writeLine(rpc(750, "tools/call", { name: "echo", arguments: { text: "env" } }));
+      await s.readJsonUntil((o) => o.id === 750);
+    } finally {
+      await s.close();
+    }
+    expect(readRows(envPath).length).toBe(1);
+    expect(existsSync(policyPath)).toBe(false);
+  });
+
+  test("crash-left lock: the next append recovers instead of dropping the row (ISC-25)", async () => {
+    const policy = writePolicy({ tools: { echo: {} }, requests: {} });
+    const dir = mkdtempSync(join(tmpdir(), "mcpfence-lock-"));
+    const logPath = join(dir, "audit.jsonl");
+    writeFileSync(`${logPath}.lock`, ""); // a crashed writer's leftover
+    const s = spawnSession(wrap(policy), { logPath });
+    try {
+      await init(s);
+      s.writeLine(rpc(760, "tools/call", { name: "echo", arguments: { text: "x" } }));
+      const resp = await s.readJsonUntil((o) => o.id === 760);
+      expect(resp.result).toBeDefined();
+    } finally {
+      await s.close();
+    }
+    expect(readRows(logPath).length).toBe(1);
+  });
+
+  test("verify works in a read-only directory (ISC-44)", async () => {
+    const policy = writePolicy({ tools: { echo: {} }, requests: {} });
+    const s = spawnSession(wrap(policy));
+    try {
+      await init(s);
+      s.writeLine(rpc(770, "tools/call", { name: "echo", arguments: { text: "ro" } }));
+      await s.readJsonUntil((o) => o.id === 770);
+    } finally {
+      await s.close();
+    }
+    const dir = dirname(s.logPath);
+    chmodSync(dir, 0o500);
+    try {
+      expect(tail(["--verify", "--log", s.logPath]).exitCode).toBe(0);
+    } finally {
+      chmodSync(dir, 0o700);
+    }
   });
 
   test("log file mode is 0600 (ISC-45)", async () => {
