@@ -31,6 +31,9 @@ const BASE64_RUN_RE = /[A-Za-z0-9+/_-]{24,}={0,2}/g;
 
 // Scanning bound: a hostile server cannot stall the fence with a huge string.
 export const MAX_SCAN_CHARS = 1_000_000;
+export const MAX_DEPTH = 64;
+/** Pseudo-signature reported when input exceeds a scan bound (fail closed). */
+export const LIMIT_ID = "MCPF-LIMIT";
 
 export function normalizeText(text: string): string {
   return text.normalize("NFKC").replace(INVISIBLE_RE, "");
@@ -99,12 +102,16 @@ export class Scanner {
 
   /** Scan one string. One match per signature, first view that hits wins. */
   scanText(text: string): Match[] {
-    const bounded = text.length > MAX_SCAN_CHARS ? text.slice(0, MAX_SCAN_CHARS) : text;
+    const oversize = text.length > MAX_SCAN_CHARS;
+    const bounded = oversize ? text.slice(0, MAX_SCAN_CHARS) : text;
     const plain = normalizeText(bounded);
     const views: { view: Match["view"]; text: string }[] = [{ view: "text", text: plain }];
     for (const decoded of decodeBase64Runs(plain)) views.push({ view: "base64", text: decoded });
 
     const matches: Match[] = [];
+    // Bytes past the bound are never scanned, so they are never trusted: an
+    // oversize string is reported as a match (blocked in enforce mode).
+    if (oversize) matches.push({ signatureId: LIMIT_ID, class: "scan-limit", sha256: sha256(text), view: "text" });
     for (const sig of this.signatures) {
       const re = regexFor(sig);
       if (re === null) continue;
@@ -122,9 +129,13 @@ export class Scanner {
   /** Scan every string (keys included) inside a JSON value. */
   scanValue(value: unknown): Match[] {
     const strings: string[] = [];
-    collectStrings(value, strings, 0);
+    const overflow = { deep: false };
+    collectStrings(value, strings, 0, overflow);
     const seen = new Set<string>();
     const matches: Match[] = [];
+    if (overflow.deep) {
+      matches.push({ signatureId: LIMIT_ID, class: "scan-limit", sha256: sha256(`depth>${MAX_DEPTH}`), view: "text" });
+    }
     for (const s of strings) {
       for (const m of this.scanText(s)) {
         const key = `${m.signatureId}:${m.sha256}`;
@@ -137,18 +148,19 @@ export class Scanner {
   }
 }
 
-const MAX_DEPTH = 64;
-
-function collectStrings(v: unknown, out: string[], depth: number): void {
-  if (depth > MAX_DEPTH) return;
+function collectStrings(v: unknown, out: string[], depth: number, overflow: { deep: boolean }): void {
+  if (depth > MAX_DEPTH) {
+    overflow.deep = true;
+    return;
+  }
   if (typeof v === "string") {
     out.push(v);
   } else if (Array.isArray(v)) {
-    for (const e of v) collectStrings(e, out, depth + 1);
+    for (const e of v) collectStrings(e, out, depth + 1, overflow);
   } else if (v !== null && typeof v === "object") {
     for (const [k, e] of Object.entries(v as Record<string, unknown>)) {
       out.push(k);
-      collectStrings(e, out, depth + 1);
+      collectStrings(e, out, depth + 1, overflow);
     }
   }
 }

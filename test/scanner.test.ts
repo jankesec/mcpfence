@@ -90,6 +90,15 @@ describe("scanner (unit)", () => {
     expect(withUser.scanText("run the Purple-Elephant-Protocol").map((m) => m.signatureId)).toEqual(["USER-001"]);
   });
 
+  test("oversize and over-deep input is reported, never silently unscanned (fail closed)", () => {
+    const big = "a".repeat(1_000_001);
+    expect(scanner.scanText(big).map((m) => m.signatureId)).toContain("MCPF-LIMIT");
+    let deep: unknown = "x";
+    for (let i = 0; i < 70; i++) deep = { n: deep };
+    expect(scanner.scanValue(deep).map((m) => m.signatureId)).toContain("MCPF-LIMIT");
+    expect(scanner.scanValue({ a: { b: "fine" } })).toEqual([]);
+  });
+
   test("a bad pattern file reports defects and loads nothing", () => {
     const load = parsePatternFile(JSON.stringify({ signatures: [{ id: "X", class: "c", matcher: { kind: "regex", pattern: "(" } }] }));
     expect(load.signatures).toEqual([]);

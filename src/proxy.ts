@@ -155,6 +155,15 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
     }
   })();
 
+  // Remember which method each in-flight request id asked for, so a response is
+  // scanned by what it answers (tools/list vs anything else), not by its shape.
+  const methodById = new Map<string, string>();
+  const noteRequest = (elem: unknown): void => {
+    if (elem === null || typeof elem !== "object" || Array.isArray(elem)) return;
+    const m = elem as Record<string, unknown>;
+    if (typeof m.method === "string" && m.id !== undefined) methodById.set(idKey(m.id), m.method);
+  };
+
   const stdoutLoop = (async () => {
     for await (const rawLine of readLines(child.stdout)) {
       let line = rawLine;
@@ -256,6 +265,7 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
         await handleClientBatch(msg, opts.policy);
         continue;
       }
+      noteRequest(msg);
       const action = classifyClientElem(msg, opts.policy, scan);
       if (action.kind === "forward") {
         await writeChild(child, line);
@@ -304,20 +314,32 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
     }
   })();
 
-  // Scan one server response body. Tool definitions follow the descriptions
-  // mode, everything else the results mode. Returns the same object when
-  // nothing changed so the caller can keep the original bytes.
+  // Scan one server response. A tools/list answer has its tool definitions
+  // checked under the descriptions mode; every other byte of the response
+  // (the rest of a tools/list result, any other result, and error bodies) is
+  // checked under the results mode. Returns the same object when nothing
+  // changed so the caller can keep the original bytes.
   function scanResponse(resp: Record<string, unknown>, rawLine: string): Record<string, unknown> {
-    const result = resp.result;
-    if (resp.error !== undefined || result === undefined || result === null || typeof result !== "object" || Array.isArray(result)) {
-      return resp;
-    }
-    const r = result as Record<string, unknown>;
+    const key = resp.id === undefined ? undefined : idKey(resp.id);
+    const method = key === undefined ? undefined : methodById.get(key);
+    if (key !== undefined) methodById.delete(key);
 
-    if (Array.isArray(r.tools)) {
+    const result = resp.result;
+    let out = resp;
+    let rest: unknown = result !== undefined ? result : resp.error;
+
+    const isList =
+      result !== null &&
+      typeof result === "object" &&
+      !Array.isArray(result) &&
+      Array.isArray((result as Record<string, unknown>).tools) &&
+      (method === "tools/list" || method === undefined);
+
+    if (isList) {
+      const r = result as Record<string, unknown>;
       const enforce = scan.modes.descriptions === "enforce";
       let changed = false;
-      const tools = r.tools.map((tool: unknown, i: number) => {
+      const tools = (r.tools as unknown[]).map((tool: unknown, i: number) => {
         const matches = scan.scanner.scanValue(tool);
         if (matches.length === 0) return tool;
         const ids = matches.map((m) => m.signatureId).join(", ");
@@ -339,32 +361,35 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
         changed = true;
         return redactedTool(tool, i, scan.scanner);
       });
-      return changed ? { ...resp, result: { ...r, tools } } : resp;
+      if (changed) out = { ...resp, result: { ...r, tools } };
+      const { tools: _tools, ...others } = r;
+      rest = others;
     }
 
-    const matches = scan.scanner.scanValue(r);
-    if (matches.length === 0) return resp;
+    if (rest === undefined || rest === null) return out;
+    const matches = scan.scanner.scanValue(rest);
+    if (matches.length === 0) return out;
     const ids = matches.map((m) => m.signatureId).join(", ");
     const enforce = scan.modes.results === "enforce";
     logRow({
       server: serverName,
       tool: null,
-      method: null,
+      method: method ?? null,
       direction: "server->client",
       verdict: enforce ? "blocked" : "flagged",
       latencyMs: 0,
       payload: rawLine,
       reason: enforce
-        ? `result blocked, known payload class: ${ids}`
-        : `known payload class in result (observe mode): ${ids}`,
+        ? `response blocked, known payload class: ${ids}`
+        : `known payload class in response (observe mode): ${ids}`,
       raw: rawLine,
       matches,
     });
-    if (!enforce) return resp;
+    if (!enforce) return out;
     return {
       jsonrpc: "2.0",
       id: resp.id,
-      error: { code: CODE_INJECTION_BLOCKED, message: `mcpfence: result blocked: known payload class ${ids}` },
+      error: { code: CODE_INJECTION_BLOCKED, message: `mcpfence: response blocked: known payload class ${ids}` },
     };
   }
 
@@ -407,6 +432,7 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
   async function handleClientBatch(arr: unknown[], policy: Policy | null): Promise<void> {
     const slots: BatchSlot[] = [];
     let remaining = 0;
+    for (const elem of arr) noteRequest(elem);
     for (const elem of arr) {
       if (Array.isArray(elem)) {
         // JSON-RPC has no nested batches. Refusing the element (fail closed)
