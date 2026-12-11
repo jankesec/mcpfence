@@ -2,6 +2,8 @@ import { runProxy } from "./proxy";
 import { loadPolicyFile, type Policy } from "./policy";
 import { defaultLogPath, readLogLines, verifyLogFile } from "./audit";
 import { version, gitSha } from "./version";
+import { formatReport, runVerify, verifyOk } from "./verify";
+import { runFixtureServer } from "./fixture";
 
 const HELP = `mcpfence — local MCP tool-call fence
 
@@ -9,6 +11,7 @@ Usage:
   mcpfence wrap [--policy <file>] -- <server command...>
   mcpfence check --policy <file>
   mcpfence tail [-n <N>] [--log <file>] [--verify]
+  mcpfence verify
   mcpfence --version
 `;
 
@@ -84,6 +87,17 @@ async function runWrap(args: string[]): Promise<number> {
   }
 }
 
+async function runVerifyCommand(): Promise<number> {
+  try {
+    const report = await runVerify();
+    process.stdout.write(formatReport(report) + "\n");
+    return verifyOk(report) ? 0 : 1;
+  } catch (err) {
+    process.stderr.write(`mcpfence: verify failed: ${(err as Error).message}\n`);
+    return 2;
+  }
+}
+
 function dispatch(argv: string[]): number | Promise<number> {
   const args = argv.slice(2);
   if (args.length === 0) {
@@ -102,6 +116,9 @@ function dispatch(argv: string[]): number | Promise<number> {
   if (cmd === "check") return runCheck(args.slice(1));
   if (cmd === "tail") return runTail(args.slice(1));
   if (cmd === "wrap") return runWrap(args.slice(1));
+  if (cmd === "verify") return runVerifyCommand();
+  // Internal: the fixture server `verify` starts. Not part of the public surface.
+  if (cmd === "__fixture") return runFixtureServer().then(() => 0);
 
   process.stderr.write(`mcpfence: unknown command "${cmd}"\n\n${HELP}`);
   return 2;
