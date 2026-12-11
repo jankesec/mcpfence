@@ -16,6 +16,15 @@ describe("duplicate keys", () => {
     expect(hasDuplicateKeys('{"a\\"b":1,"a\\"b":2}')).toBe(true);
   });
 
+  test("keys that other parsers merge count as duplicates: case and lone surrogates", () => {
+    expect(hasDuplicateKeys('{"name":"a","Name":"b"}')).toBe(true);
+    expect(hasDuplicateKeys('{"Method":1,"METHOD":2}')).toBe(true);
+    // a lone surrogate becomes U+FFFD in a lenient decoder
+    expect(hasDuplicateKeys('{"\\ud800":1,"\\ufffd":2}')).toBe(true);
+    // genuinely different keys stay fine
+    expect(hasDuplicateKeys('{"name":1,"names":2,"id":3}')).toBe(false);
+  });
+
   test("the same key in different objects is fine", () => {
     expect(hasDuplicateKeys('{"a":{"id":1},"b":{"id":2}}')).toBe(false);
     expect(hasDuplicateKeys('[{"id":1},{"id":2}]')).toBe(false);

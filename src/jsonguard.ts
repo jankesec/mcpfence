@@ -5,8 +5,10 @@
  * the first. A message with duplicate keys therefore means one thing to the
  * fence and another to the server (a parser differential), so the fence
  * refuses it instead of guessing. Keys are compared after unescaping, so
- * "a" and "a" count as the same key. Messages without duplicates are
- * forwarded byte for byte.
+ * "a" and "a" count as the same key, and after folding what other parsers
+ * fold: case (Go's decoder matches struct fields case-insensitively, so "Name"
+ * and "name" can merge) and lone surrogates (which become U+FFFD). Messages
+ * without duplicates are forwarded byte for byte.
  *
  * Call it only on text `JSON.parse` already accepted. Anything unexpected
  * (including nesting deeper than MAX_DEPTH) throws, and the caller treats a
@@ -60,7 +62,7 @@ export function hasDuplicateKeys(text: string): boolean {
       while (true) {
         skipWs();
         if (text[i] !== '"') throw new Error("expected a key");
-        const key = readString();
+        const key = readString().toWellFormed().toLowerCase();
         if (keys.has(key)) return true;
         keys.add(key);
         skipWs();
