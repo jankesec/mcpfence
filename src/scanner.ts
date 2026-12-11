@@ -90,6 +90,15 @@ function sha256(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
+/**
+ * Fault injection for the fail-closed tests (ISC-46, 50): with
+ * MCPFENCE_FAULT_INJECT=scanner every scan throws. It can only make the fence
+ * refuse more, never less, so it is safe to leave in the shipped code.
+ */
+function faultCheck(): void {
+  if (process.env.MCPFENCE_FAULT_INJECT === "scanner") throw new Error("injected scanner fault");
+}
+
 export class Scanner {
   readonly signatures: readonly Signature[];
 
@@ -102,6 +111,7 @@ export class Scanner {
 
   /** Scan one string. One match per signature, first view that hits wins. */
   scanText(text: string): Match[] {
+    faultCheck();
     const oversize = text.length > MAX_SCAN_CHARS;
     const bounded = oversize ? text.slice(0, MAX_SCAN_CHARS) : text;
     const plain = normalizeText(bounded);
@@ -128,6 +138,7 @@ export class Scanner {
 
   /** Scan every string (keys included) inside a JSON value. */
   scanValue(value: unknown): Match[] {
+    faultCheck();
     const strings: string[] = [];
     const overflow = { deep: false };
     collectStrings(value, strings, 0, overflow);

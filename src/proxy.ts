@@ -16,6 +16,15 @@ const CODE_HOST_NOT_ALLOWED = -32002;
 const CODE_SERVER_REQUEST_DENIED = -32003;
 const CODE_NO_POLICY = -32004;
 const CODE_INJECTION_BLOCKED = -32006; // -32005 is the batch timeout
+const CODE_INTERNAL = -32007; // an internal failure: the fence fails closed
+
+// A message above this size is never forwarded or scanned (ISC-46): it is
+// replaced by a structured error. Default 64 MiB, above the 32 MiB result the
+// transport must deliver in full (ISC-62). The env var exists for operators and tests.
+function maxMessageBytes(): number {
+  const n = Number(process.env.MCPFENCE_MAX_MESSAGE_BYTES);
+  return Number.isFinite(n) && n > 0 ? n : 64 * 1024 * 1024;
+}
 
 interface ScanContext {
   scanner: Scanner;
@@ -31,7 +40,7 @@ interface LineAction {
 
 type ClientElemAction =
   | { kind: "forward"; matches?: Match[] } // matches set: observe-mode flag
-  | { kind: "refuse"; response: string; matches?: Match[] }
+  | { kind: "refuse"; response: string; matches?: Match[]; failureClass?: string }
   | { kind: "drop" }; // id-less tools/call: refuse without responding
 
 type ServerElemAction = { kind: "forward" } | { kind: "deny"; response: string; method: string };
@@ -155,6 +164,42 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
     }
   })();
 
+  // Classification must never throw content through: an internal failure on the
+  // client side refuses the call with a structured error (ISC-46) and the
+  // refusal's log row carries the failure class (ISC-50).
+  const classifyClientSafe = (elem: unknown): ClientElemAction => {
+    try {
+      return classifyClientElem(elem, opts.policy, scan);
+    } catch (err) {
+      const id = elem !== null && typeof elem === "object" && !Array.isArray(elem) ? (elem as Record<string, unknown>).id : undefined;
+      if (id === undefined) return { kind: "drop" };
+      return {
+        kind: "refuse",
+        response: refusal(id, CODE_INTERNAL, "mcpfence: internal error; call refused (failed closed)"),
+        failureClass: "scanner-exception",
+      };
+    }
+  };
+
+  // Server side: a response that cannot be checked is withheld and replaced by
+  // a structured error; the row records why. Returns null for an id-less message
+  // (nothing to answer), which is dropped rather than forwarded unchecked.
+  const failClosedServer = (rawLine: string, failureClass: string, id: unknown, reason: string): string | null => {
+    logRow({
+      server: serverName,
+      tool: null,
+      method: null,
+      direction: "server->client",
+      verdict: "blocked",
+      latencyMs: 0,
+      payload: rawLine.length > 4096 ? rawLine.slice(0, 4096) : rawLine,
+      reason,
+      failureClass,
+    });
+    if (id === undefined) return null;
+    return JSON.stringify({ jsonrpc: "2.0", id, error: { code: CODE_INTERNAL, message: `mcpfence: internal error (${failureClass}); response withheld` } });
+  };
+
   // Remember which method each in-flight request id asked for, so a response is
   // scanned by what it answers (tools/list vs anything else), not by its shape.
   const methodById = new Map<string, string>();
@@ -173,28 +218,48 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
       } catch {
         parsed = undefined;
       }
+
+      // A message above the size cap is never forwarded or scanned (ISC-46).
+      if (line.length > maxMessageBytes()) {
+        const id =
+          parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>).id : undefined;
+        const replacement = failClosedServer(line, "result-too-large", id, `message of ${line.length} bytes is above the size cap`);
+        if (replacement !== null) process.stdout.write(replacement + "\n");
+        continue;
+      }
+
       // Scan what travels toward the client (ISC-19, 20): tool definitions,
       // results and any other response body. The line is rewritten only when a
-      // block or redaction changed it; otherwise the original bytes pass.
+      // block or redaction changed it; otherwise the original bytes pass. If the
+      // scan itself fails, nothing is forwarded (ISC-46).
       if (parsed !== undefined && parsed !== null && typeof parsed === "object") {
-        if (Array.isArray(parsed)) {
-          let changed = false;
-          const mapped = parsed.map((e) => {
-            if (e === null || typeof e !== "object" || Array.isArray(e) || !isResponse(e as Record<string, unknown>)) return e;
-            const s = scanResponse(e as Record<string, unknown>, line);
-            if (s !== e) changed = true;
-            return s;
-          });
-          if (changed) {
-            parsed = mapped;
-            line = JSON.stringify(mapped);
+        try {
+          if (Array.isArray(parsed)) {
+            let changed = false;
+            const mapped = parsed.map((e) => {
+              if (e === null || typeof e !== "object" || Array.isArray(e) || !isResponse(e as Record<string, unknown>)) return e;
+              const s2 = scanResponse(e as Record<string, unknown>, line);
+              if (s2 !== e) changed = true;
+              return s2;
+            });
+            if (changed) {
+              parsed = mapped;
+              line = JSON.stringify(mapped);
+            }
+          } else if (isResponse(parsed as Record<string, unknown>)) {
+            const s2 = scanResponse(parsed as Record<string, unknown>, line);
+            if (s2 !== parsed) {
+              parsed = s2;
+              line = JSON.stringify(s2);
+            }
           }
-        } else if (isResponse(parsed as Record<string, unknown>)) {
-          const s = scanResponse(parsed as Record<string, unknown>, line);
-          if (s !== parsed) {
-            parsed = s;
-            line = JSON.stringify(s);
-          }
+        } catch (err) {
+          const id =
+            !Array.isArray(parsed) ? (parsed as Record<string, unknown>).id : undefined;
+          const replacement = failClosedServer(line, "scanner-exception", id, `scanner failed: ${(err as Error).message}`);
+          if (replacement === null) continue;
+          line = replacement;
+          parsed = JSON.parse(replacement);
         }
       }
       // Intercept a single response that belongs to an in-flight batch.
@@ -262,11 +327,11 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
         continue;
       }
       if (Array.isArray(msg)) {
-        await handleClientBatch(msg, opts.policy);
+        await handleClientBatch(msg);
         continue;
       }
       noteRequest(msg);
-      const action = classifyClientElem(msg, opts.policy, scan);
+      const action = classifyClientSafe(msg);
       if (action.kind === "forward") {
         await writeChild(child, line);
         if (methodOf(msg) === "tools/call") {
@@ -296,6 +361,7 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
           reason: refusalReason(action.response),
           raw: line,
           matches: action.matches,
+          failureClass: action.failureClass,
         });
       } else {
         // id-less tools/call: refused without a response
@@ -429,7 +495,7 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
     process.stdout.write(JSON.stringify(pb.slots.map((s) => s.response)) + "\n");
   }
 
-  async function handleClientBatch(arr: unknown[], policy: Policy | null): Promise<void> {
+  async function handleClientBatch(arr: unknown[]): Promise<void> {
     const slots: BatchSlot[] = [];
     let remaining = 0;
     for (const elem of arr) noteRequest(elem);
@@ -447,7 +513,7 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
         });
         continue;
       }
-      const action = classifyClientElem(elem, policy, scan);
+      const action = classifyClientSafe(elem);
       if (action.kind === "refuse") {
         slots.push({ kind: "refused", response: JSON.parse(action.response) });
       } else if (action.kind === "forward" && isRequest(elem)) {
@@ -485,7 +551,7 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
         });
         continue;
       }
-      const action = classifyClientElem(elem, policy, scan);
+      const action = classifyClientSafe(elem);
       if (action.kind === "forward") {
         await writeChild(child, payload);
         if (methodOf(elem) === "tools/call") {
@@ -514,6 +580,7 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
           reason: refusalReason(action.response),
           raw: payload,
           matches: action.matches,
+          failureClass: action.failureClass,
         });
       } else {
         logRow({

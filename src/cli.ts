@@ -1,6 +1,6 @@
 import { runProxy } from "./proxy";
 import { loadPolicyFile, type Policy } from "./policy";
-import { defaultLogPath, readLogLines, verifyLogFile } from "./audit";
+import { AuditLog, defaultLogPath, readLogLines, verifyLogFile } from "./audit";
 import { version, gitSha } from "./version";
 import { formatReport, runVerify, verifyOk } from "./verify";
 import { runFixtureServer } from "./fixture";
@@ -74,6 +74,23 @@ async function runWrap(args: string[]): Promise<number> {
     const { policy: p, defects } = loadPolicyFile(policyPath);
     if (defects.length > 0 || p === null) {
       process.stderr.write(JSON.stringify({ ok: false, defects }) + "\n");
+      // The fence refuses to start, and the log says why (ISC-46, 50). A log
+      // failure must not change the outcome: the exit code is already a refusal.
+      try {
+        new AuditLog().append({
+          server: cmd[0] ?? "server",
+          tool: null,
+          method: null,
+          direction: "internal",
+          verdict: "blocked",
+          latencyMs: 0,
+          payload: policyPath,
+          reason: `policy failed to load; the server was not started (${defects.length} defect${defects.length === 1 ? "" : "s"})`,
+          failureClass: defects[0]?.class ?? "unreadable policy",
+        });
+      } catch {
+        /* keep the refusal */
+      }
       return 2;
     }
     policy = p;

@@ -32,6 +32,8 @@ export interface LogRow {
   content?: string;
   /** Injection-scan matches (ISC-23): signature id, direction, SHA-256 of the matched bytes. */
   matches?: { signature_id: string; direction: Direction; sha256: string }[];
+  /** Set when an internal failure made the fence fail closed (ISC-50): the class of the failure. */
+  failure_class?: string;
 }
 
 export interface LogConfig {
@@ -163,6 +165,7 @@ export class AuditLog {
     reason?: string;
     raw?: string;
     matches?: { signatureId: string; sha256: string }[];
+    failureClass?: string;
   }): void {
     withLogLock(this.cfg.path, () => {
       this.rotateIfNeeded();
@@ -178,6 +181,7 @@ export class AuditLog {
         prev_sha256: this.readLastLineHash(),
       };
       if (fields.reason !== undefined) row.reason = redact(fields.reason);
+      if (fields.failureClass !== undefined) row.failure_class = fields.failureClass;
       if (fields.matches !== undefined && fields.matches.length > 0) {
         row.matches = fields.matches.map((m) => ({
           signature_id: m.signatureId,
