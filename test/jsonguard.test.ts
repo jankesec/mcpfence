@@ -21,6 +21,11 @@ describe("duplicate keys", () => {
     expect(hasDuplicateKeys('{"Method":1,"METHOD":2}')).toBe(true);
     // a lone surrogate becomes U+FFFD in a lenient decoder
     expect(hasDuplicateKeys('{"\\ud800":1,"\\ufffd":2}')).toBe(true);
+    // Unicode case folding: the long s and the Kelvin sign fold to "s" and "k"
+    expect(hasDuplicateKeys('{"params":1,"param\\u017f":2}')).toBe(true);
+    expect(hasDuplicateKeys('{"k":1,"\\u212a":2}')).toBe(true);
+    // non-ASCII keys that are really different, such as Turkish data keys, are not refused
+    expect(hasDuplicateKeys('{"İsim":1,"soyad":2,"dosyaAdı":3}')).toBe(false);
     // genuinely different keys stay fine
     expect(hasDuplicateKeys('{"name":1,"names":2,"id":3}')).toBe(false);
   });

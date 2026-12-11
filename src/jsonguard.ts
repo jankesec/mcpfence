@@ -62,7 +62,10 @@ export function hasDuplicateKeys(text: string): boolean {
       while (true) {
         skipWs();
         if (text[i] !== '"') throw new Error("expected a key");
-        const key = readString().toWellFormed().toLowerCase();
+        // lower -> upper -> lower folds what Go and similar decoders fold: the
+        // long s and the Kelvin sign land on "s" and "k". Over-merging (for
+        // example "ß" and "ss") only causes a safe refusal.
+        const key = readString().toWellFormed().toLowerCase().toUpperCase().toLowerCase();
         if (keys.has(key)) return true;
         keys.add(key);
         skipWs();
