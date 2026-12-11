@@ -88,27 +88,41 @@ describe("transport", () => {
     });
   });
 
-  test("malformed input: client garbage passed through without crash (ISC-10)", async () => {
+  test("malformed input: client garbage is refused, never forwarded, and the proxy survives (ISC-10)", async () => {
     const policy = writePolicy({ tools: { echo: {} }, requests: {} });
     await withSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd], async (s) => {
       await init(s);
       s.writeLine("this is not json {{{");
+      const refused = await s.readJsonUntil((o) => o.error?.code === -32700);
+      expect(refused).not.toBeNull();
+      expect(refused.id).toBeNull();
       s.writeLine(rpc(60, "tools/call", { name: "echo", arguments: { text: "after" } }));
       const resp = await s.readJsonUntil((o) => o.id === 60);
       expect(resp.result.content[0].text).toBe("after");
     });
   });
 
-  test("malformed input: server garbage passed through without crash (ISC-10)", async () => {
+  test("duplicate keys are refused, not resolved by guesswork (ISC-10)", async () => {
+    const policy = writePolicy({ tools: { echo: {} }, requests: {} });
+    await withSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd], async (s) => {
+      await init(s);
+      // JSON.parse keeps the last "name" (echo, allowed); a first-wins parser reads not_declared.
+      s.writeLine('{"jsonrpc":"2.0","id":61,"method":"tools/call","params":{"name":"not_declared","name":"echo","arguments":{"text":"x"}}}');
+      const refused = await s.readJsonUntil((o) => o.error?.code === -32600);
+      expect(refused).not.toBeNull();
+      expect(refused.result).toBeUndefined();
+    });
+  });
+
+  test("malformed input: server garbage is dropped, never forwarded, and the proxy survives (ISC-10)", async () => {
     const policy = writePolicy({ tools: { echo: {} }, requests: {} });
     await withSession([...cliCmd(), "wrap", "--policy", policy, "--", ...fixtureCmd], async (s) => {
       await init(s);
       s.writeLine(JSON.stringify({ jsonrpc: "2.0", method: "mcpfence/test/garbage" }));
-      const line = await s.readStdout();
-      expect(line).toBe("NOT_JSON_<<<garbage>>>");
       s.writeLine(rpc(70, "tools/call", { name: "echo", arguments: { text: "still" } }));
       const resp = await s.readJsonUntil((o) => o.id === 70);
       expect(resp.result).toBeDefined();
+      expect(s.stdoutAll.join("\n")).not.toContain("NOT_JSON_<<<garbage>>>");
     });
   });
 
@@ -283,7 +297,7 @@ describe("transport", () => {
     }
   });
 
-  test("malformed log row: client garbage writes a passthrough row (ISC-34)", async () => {
+  test("malformed log row: client garbage writes a blocked row with its failure class (ISC-34)", async () => {
     const s = spawnSession([...cliCmd(), "wrap", "--", ...fixtureCmd]);
     try {
       await init(s);
@@ -296,9 +310,11 @@ describe("transport", () => {
       .split("\n")
       .filter((l) => l.trim().length > 0)
       .map((l) => JSON.parse(l)) as any[];
-    const passthrough = rows.filter((r) => r.verdict === "passthrough");
-    expect(passthrough.length).toBe(1);
-    expect(passthrough[0].direction).toBe("client->server");
-    expect(String(passthrough[0].reason)).toContain("malformed");
+    const refused = rows.filter((r) => r.failure_class === "unparseable-input");
+    expect(refused.length).toBe(1);
+    expect(refused[0].verdict).toBe("blocked");
+    expect(refused[0].direction).toBe("client->server");
+    expect(String(refused[0].reason)).toContain("malformed");
+    expect(rows.filter((r) => r.verdict === "passthrough").length).toBe(0);
   });
 });

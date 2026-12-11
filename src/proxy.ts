@@ -4,6 +4,7 @@ import { AuditLog } from "./audit";
 import { emptyPolicy, type Policy } from "./policy";
 import { Scanner, type Match } from "./scanner";
 import { loadPatternFile } from "./signatures";
+import { refuseForKeys } from "./jsonguard";
 
 type Child = Subprocess & {
   stdin: FileSink;
@@ -212,11 +213,25 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
   const stdoutLoop = (async () => {
     for await (const rawLine of readLines(child.stdout)) {
       let line = rawLine;
+      if (line.trim().length === 0) continue; // a blank line carries nothing to forward
       let parsed: unknown;
       try {
         parsed = JSON.parse(line);
       } catch {
-        parsed = undefined;
+        // Output the fence cannot parse is output it cannot scan: dropped and
+        // logged, never forwarded (ISC-10).
+        failClosedServer(line, "unparseable-output", undefined, "malformed JSON from server dropped");
+        continue;
+      }
+
+      // Duplicate keys: the fence read the last value, the client may read the
+      // first. Withheld rather than guessed at (ISC-10).
+      if (refuseForKeys(line)) {
+        const id =
+          parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>).id : undefined;
+        const replacement = failClosedServer(line, "duplicate-keys", id, "server message with duplicate keys withheld");
+        if (replacement !== null) process.stdout.write(replacement + "\n");
+        continue;
       }
 
       // A message above the size cap is never forwarded or scanned (ISC-46).
@@ -307,23 +322,37 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
 
   const clientLoop = (async () => {
     for await (const line of readClientLines(exited)) {
+      if (line.trim().length === 0) continue; // a blank line carries nothing to forward
       const t0 = performance.now();
       let msg: unknown;
+      // A line the fence cannot parse is a line it cannot classify, so it is
+      // never forwarded: a more lenient server parser could read it as a call
+      // the policy would have refused (ISC-10). Same for duplicate keys, which
+      // JSON.parse and a server may resolve differently (ISC-10).
+      let refusalClass: string | null = null;
       try {
         msg = JSON.parse(line);
+        if (refuseForKeys(line)) refusalClass = "duplicate-keys";
       } catch {
+        refusalClass = "unparseable-input";
+      }
+      if (refusalClass !== null) {
+        const unparseable = refusalClass === "unparseable-input";
+        process.stdout.write(
+          refusal(null, unparseable ? -32700 : -32600, unparseable ? "mcpfence: unparseable input refused" : "mcpfence: message with duplicate keys refused") + "\n",
+        );
         logRow({
           server: serverName,
           tool: null,
           method: null,
           direction: "client->server",
-          verdict: "passthrough",
+          verdict: "blocked",
           latencyMs: performance.now() - t0,
           payload: line,
-          reason: "malformed JSON from client",
+          reason: unparseable ? "malformed JSON from client refused" : "duplicate keys in client message refused",
           raw: line,
+          failureClass: refusalClass,
         });
-        await writeChild(child, line); // not JSON: pass through
         continue;
       }
       if (Array.isArray(msg)) {

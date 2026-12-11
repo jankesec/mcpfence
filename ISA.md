@@ -114,8 +114,8 @@ Reach: `mcpfence wrap -- <server-cmd>` → stderr line `mcpfence: fenced`
 - [x] ISC-7: `tools/list` passes through with ordering and content unmodified when the policy allows the server (falsifier: any byte-level difference from a direct connection).
 - [x] ISC-8: An allowed `tools/call` is forwarded and its result returned to the client unmodified when the scan is clean (falsifier: the result differs from a direct call).
 - [x] ISC-9: The server's stderr is forwarded to the client's stderr and never mixed into the JSON-RPC stdout stream (falsifier: any stderr byte appears on stdout).
-- [x] ISC-10: Malformed JSON-RPC from either side is passed through without crashing the proxy (falsifier: the proxy exits non-zero on a non-JSON line).
-- [x] ISC-34: A malformed line writes a log row with `verdict: passthrough` (falsifier: no row, or a different verdict).
+- [x] ISC-10: Malformed JSON-RPC from either side, and any message with duplicate keys, is refused and never forwarded: a client line is answered with a JSON-RPC error (-32700 unparseable, -32600 duplicate keys), a server line is dropped or withheld, and the proxy keeps running (falsifier: the proxy exits non-zero on a non-JSON line, or an unparseable or duplicate-key line reaches the other side). Revised 2026-12-11 from "passed through": a line the fence cannot parse is a line it cannot classify, and a more lenient parser on the other side could read it as a call or payload the policy and scanner never saw.
+- [x] ISC-34: A refused malformed line writes a log row with `verdict: blocked` and a `failure_class` of `unparseable-input`, `unparseable-output` or `duplicate-keys` (falsifier: no row, or a `passthrough` verdict).
 - [x] ISC-11: On client EOF the proxy stops the wrapped server, leaving no orphan process (falsifier: the child is still running after the proxy exits).
 - [x] ISC-35: The proxy exits with the wrapped server's exit-code class (falsifier: a mismatched class).
 - [x] ISC-51: A JSON-RPC batch array is processed element by element, and any element policy would refuse is refused (falsifier: a batched undeclared tool call reaches the server).
@@ -199,7 +199,7 @@ Reach: `mcpfence verify` ; README § Quickstart
 | ISC-7 | bun-test | tools/list is byte-identical to a direct connection | identical bytes | `bun test test/transport.test.ts -t "tools list passthrough"` | literal |  |  |
 | ISC-8 | bun-test | allowed call result is unmodified | identical result | `bun test test/transport.test.ts -t "allowed call"` | literal |  |  |
 | ISC-9 | bun-test | stderr never appears on stdout | 0 stderr bytes on stdout | `bun test test/transport.test.ts -t "stderr separation"` | literal |  |  |
-| ISC-10 | bun-test | malformed line is forwarded and logged without a crash | proxy still alive | `bun test test/transport.test.ts -t "malformed input"` | derived: robustness |  |  |
+| ISC-10 | bun-test | malformed or duplicate-key line is refused, not forwarded, and the proxy survives | refusal error on the wire, proxy still alive | `bun test test/transport.test.ts -t "malformed input"` and `bun test test/jsonguard.test.ts` | derived: parser differential | critical |  |
 | ISC-11 | bun-test | client EOF stops the child and preserves exit class | no orphan process | `bun test test/transport.test.ts -t "shutdown"` | derived: lifecycle |  |  |
 | ISC-12 | bun-test | out-of-order concurrent responses map to the right id | 100% correct routing | `bun test test/transport.test.ts -t "concurrency"` | literal |  |  |
 | ISC-13 | bun-test | missing policy refuses every call | 100% refused | `bun test test/policy.test.ts -t "no policy"` | literal |  |  |
@@ -223,7 +223,7 @@ Reach: `mcpfence verify` ; README § Quickstart
 | ISC-31 | bun-test | fixture speaks real MCP over stdio | pass-through test against fixture | `bun test test/verify.test.ts -t "fixture is real MCP"` | literal |  |  |
 | ISC-32 | manual | timed clean-machine quickstart | ≤ 300s | README quickstart run on a fresh container | derived: adoption |  |  |
 | ISC-33 | bash | no outbound connections during verify | 0 | `bash scripts/verify-egress.sh` | literal |  |  |
-| ISC-34 | bun-test | malformed line writes a passthrough row | row present | `bun test test/transport.test.ts -t "malformed log row"` | literal |  |  |
+| ISC-34 | bun-test | refused malformed line writes a blocked row with its failure class | row present | `bun test test/transport.test.ts -t "malformed log row"` | literal |  |  |
 | ISC-35 | bun-test | exit class matches the wrapped server | same class | `bun test test/transport.test.ts -t "exit class"` | literal |  |  |
 | ISC-36 | bun-test | refused call writes a blocked row | row present | `bun test test/policy.test.ts -t "refusal row"` | literal |  |  |
 | ISC-37 | bun-test | check report names each defect class | all three classes named | `bun test test/policy.test.ts -t "defect classes"` | derived: diagnosability |  |  |
@@ -405,6 +405,7 @@ Comparator role: `adapt — mcpbait`.
 - ISC-3, 33: `bash scripts/socket-audit.sh` — lsof sampling of the process tree of a full wrapped session (33 samples) and of `verify` (105 samples) saw zero non-loopback connections; the positive control (a child connecting to this machine's LAN address) was detected. Polling can miss a connection shorter than the sample interval (about 80 ms); this is a sample, not a proof (2026-12-11, F0/F5).
 - ISC-5: `bash scripts/full-pass-check.sh` — doctor, launch, ready, drive (declared call passed, undeclared refused with -32001), evidence (rows present, chain verifies), teardown, and `.harness/evidence` still holds six files afterward (2026-12-11, F0).
 - ISC-46, 50: `test/failclosed.test.ts` — an unreadable policy refuses to start with a `failure_class` row; a scanner exception refuses a call and withholds a response (-32007); a message above `MCPFENCE_MAX_MESSAGE_BYTES` (default 64 MiB, above the 32 MiB result ISC-62 delivers) is replaced by `result-too-large`; the chain still verifies. The scanner exception is forced with `MCPFENCE_FAULT_INJECT=scanner`, which can only make the fence refuse more, so it stays in the shipped code; with it set even `initialize` is withheld, which the test asserts (2026-12-11, F0). 5 tests in `test/failclosed.test.ts`, suite 93/93.
+- ISC-10, 34 (revised): `test/transport.test.ts -t "malformed"`, `-t "duplicate keys"` and `test/jsonguard.test.ts` — client garbage is answered with -32700 and never reaches the server, a duplicate-key message is answered with -32600, server garbage is dropped and never reaches the client, and the log row is `blocked` with `failure_class` (2026-12-11, F1). Suite 101/101. The duplicate-key guard (`src/jsonguard.ts`) leaves every other message byte for byte as it was, so ISC-7 and ISC-8 (byte-identical passthrough) still hold. Prompted by the automated security review of the `ts-implementation` push, which found a parser differential in the client path, in duplicate keys, and in unparseable server output.
 - Still open: ISC-32 (timed fresh-machine quickstart; needs a throwaway container the repo does not ship).
 
 ## Articulation Log
