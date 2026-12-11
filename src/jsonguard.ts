@@ -65,7 +65,10 @@ export function hasDuplicateKeys(text: string): boolean {
         // lower -> upper -> lower folds what Go and similar decoders fold: the
         // long s and the Kelvin sign land on "s" and "k". Over-merging (for
         // example "ß" and "ss") only causes a safe refusal.
-        const key = readString().toWellFormed().toLowerCase().toUpperCase().toLowerCase();
+        // The Turkish dotted and dotless i are mapped to plain "i" first: a
+        // locale-aware parser may merge them with it, and a key pair like
+        // "isim" / "İsim" never occurs legitimately in one object.
+        const key = readString().toWellFormed().replace(/[İı]/g, "i").toLowerCase().toUpperCase().toLowerCase();
         if (keys.has(key)) return true;
         keys.add(key);
         skipWs();
