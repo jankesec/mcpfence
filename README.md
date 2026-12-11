@@ -46,6 +46,21 @@ Blocking a result or an argument is a deliberate choice, made per policy: set `"
 
 A tool entry may declare `urlArgs` (argument names that carry a URL) and `hosts` (the hostnames those URLs may name). A call whose URL argument names another host is refused. This is a reachability check on the arguments the call carries. It does not watch the connections a server opens on its own.
 
+## CI gate
+
+`mcpfence gate` runs an mcpbait command in CI, normalizes its JSON report, copies the SARIF file when the command produces one, and exits non-zero when the assessment fails the threshold.
+
+```bash
+./dist/mcpfence gate \
+  --command 'mcpbait report --json {json} --sarif {sarif} --fail-under {fail_under}' \
+  --fail-under 7.5 \
+  --fail-on compromised \
+  --json-out mcpfence.json \
+  --sarif-out mcpfence.sarif
+```
+
+Exit codes: `0` pass, `3` the score is under the threshold or a verdict fails, `1` the gate could not run or the command produced no usable report. The command template receives `{json}`, `{sarif}` and `{fail_under}` and must write the mcpbait JSON report to `{json}`. A report with neither a numeric score nor a verdicts object is an error, never a pass.
+
 ## Audit log
 
 Every proxied call writes one JSON line: timestamp, server, tool, direction, verdict, latency and a fingerprint of the payload. Each line carries the hash of the previous one, and `mcpfence tail --verify` detects a removed or inserted row. Secret-shaped values are redacted before write; full-content logging is opt-in.

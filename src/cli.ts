@@ -3,6 +3,7 @@ import { loadPolicyFile, type Policy } from "./policy";
 import { AuditLog, defaultLogPath, readLogLines, verifyLogFile } from "./audit";
 import { version, gitSha } from "./version";
 import { formatReport, runVerify, verifyOk } from "./verify";
+import { FAIL_EXIT_CODE, GateError, runGate, type FailOn } from "./gate";
 import { runFixtureServer } from "./fixture";
 
 const HELP = `mcpfence — local MCP tool-call fence
@@ -12,6 +13,8 @@ Usage:
   mcpfence check --policy <file>
   mcpfence tail [-n <N>] [--log <file>] [--verify]
   mcpfence verify
+  mcpfence gate --command <template> [--fail-under <n>] [--fail-on compromised|baited|none]
+                [--json-out <file>] [--sarif-out <file>] [--timeout <seconds>]
   mcpfence --version
 `;
 
@@ -104,6 +107,32 @@ async function runWrap(args: string[]): Promise<number> {
   }
 }
 
+async function runGateCommand(args: string[]): Promise<number> {
+  const command = optionValue(args, "--command");
+  if (!command) {
+    process.stderr.write("mcpfence: gate requires --command <template>\n");
+    return 2;
+  }
+  const num = (flag: string, fallback: number): number => {
+    const raw = optionValue(args, flag);
+    return raw === null ? fallback : Number(raw);
+  };
+  try {
+    const result = await runGate(command, {
+      failUnder: num("--fail-under", 7.5),
+      failOn: (optionValue(args, "--fail-on") ?? "compromised") as FailOn,
+      jsonOut: optionValue(args, "--json-out") ?? "mcpfence.json",
+      sarifOut: optionValue(args, "--sarif-out") ?? "mcpfence.sarif",
+      timeoutSeconds: num("--timeout", 600),
+    });
+    process.stdout.write(JSON.stringify(result, null, 2) + "\n");
+    return result.passed ? 0 : FAIL_EXIT_CODE;
+  } catch (err) {
+    process.stderr.write(`mcpfence gate: ${(err as Error).message}\n`);
+    return err instanceof GateError ? 1 : 2;
+  }
+}
+
 async function runVerifyCommand(): Promise<number> {
   try {
     const report = await runVerify();
@@ -134,6 +163,7 @@ function dispatch(argv: string[]): number | Promise<number> {
   if (cmd === "tail") return runTail(args.slice(1));
   if (cmd === "wrap") return runWrap(args.slice(1));
   if (cmd === "verify") return runVerifyCommand();
+  if (cmd === "gate") return runGateCommand(args.slice(1));
   // Internal: the fixture server `verify` starts. Not part of the public surface.
   if (cmd === "__fixture") return runFixtureServer().then(() => 0);
 

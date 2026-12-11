@@ -186,6 +186,17 @@ Reach: `mcpfence verify` ; README § Quickstart
 - [x] ISC-47: Anti: the README never describes the host filter as an egress or DLP control; it names reachability only (falsifier: either term appears in the host-filter docs).
 - [x] ISC-48: Anti: the README states that the fence covers only calls that traverse it, and that the wrapped server's own access is outside it (falsifier: the boundary statement is missing).
 
+### F6 · CIGate
+Why: The paid Continuous offering rests on a CI check that fails a build when an mcpbait assessment does, so the gate has to be exact about when it passes.
+Reach: `mcpfence gate --command <template>` → JSON result on stdout and exit code 0, 3 or 1
+Origin: ported from the Python prototype (v0.2.0) in the `python-prototype` history, 2026-12-11.
+
+- [x] ISC-63: `mcpfence gate` runs the command template with `{json}`, `{sarif}` and `{fail_under}` substituted, reads the mcpbait JSON report it wrote, and exits 0 on pass, 3 when the score is under the threshold or the chosen verdict fails, 1 when no usable report was produced (falsifier: a failing assessment exits 0, or a missing report exits 0).
+- [x] ISC-64: `--fail-on compromised` fails on a COMPROMISED verdict, `baited` also fails on BAITED, `none` looks at the score only (falsifier: a verdict the flag names does not fail the gate).
+- [x] ISC-65: SARIF is copied to `--sarif-out` only when the command produced it, and never invented (falsifier: a SARIF file exists after a run that wrote none).
+- [x] ISC-66: Anti: a report with neither a numeric `score` nor a `verdicts` object is an error (exit 1), never a pass (falsifier: an empty report passes). Deliberate change from the prototype, which passed.
+- [x] ISC-67: A command that outlives `--timeout` is killed and reported as an error (falsifier: the gate hangs past the timeout).
+
 ## Test Strategy
 
 | isc | type | check | threshold | tool | anchors_to | severity | tier |
@@ -252,6 +263,11 @@ Reach: `mcpfence verify` ; README § Quickstart
 | ISC-60 | bun-test | signal exits the proxy even when the child ignores it | exit ≤2s, code 143 | `bun test test/transport.test.ts -t "signal exit guarantee"` | literal |  |  |
 | ISC-61 | bun-test | batch response array with refusals delivered under a stalled element | one entry per element, refusal present | `bun test test/policy.test.ts -t "batch response shape"` | literal |  |  |
 | ISC-62 | bun-test | 32MB result delivered in full | byte-length equal, trailing newline | `bun test test/transport.test.ts -t "large result"` | literal |  |  |
+| ISC-63 | bun-test | gate exit codes 0, 3 and 1 through the CLI | exit codes match | `bun test test/gate.test.ts -t "exit codes"` | literal |  |  |
+| ISC-64 | bun-test | fail-on modes decide on the verdicts they name | pass or fail as named | `bun test test/gate.test.ts -t "fail-on"` | literal |  |  |
+| ISC-65 | bun-test | SARIF copied when produced, absent otherwise | file present or absent | `bun test test/gate.test.ts -t "SARIF"` | literal |  |  |
+| ISC-66 | bun-test | empty or scoreless report is an error | GateError, exit 1 | `bun test test/gate.test.ts -t "neither a score"` | derived: safety | critical |  |
+| ISC-67 | bun-test | command past the timeout is killed | rejects with timed out | `bun test test/gate.test.ts -t "timeout"` | literal |  |  |
 
 ## Harness
 
@@ -406,6 +422,7 @@ Comparator role: `adapt — mcpbait`.
 - ISC-5: `bash scripts/full-pass-check.sh` — doctor, launch, ready, drive (declared call passed, undeclared refused with -32001), evidence (rows present, chain verifies), teardown, and `.harness/evidence` still holds six files afterward (2026-12-11, F0).
 - ISC-46, 50: `test/failclosed.test.ts` — an unreadable policy refuses to start with a `failure_class` row; a scanner exception refuses a call and withholds a response (-32007); a message above `MCPFENCE_MAX_MESSAGE_BYTES` (default 64 MiB, above the 32 MiB result ISC-62 delivers) is replaced by `result-too-large`; the chain still verifies. The scanner exception is forced with `MCPFENCE_FAULT_INJECT=scanner`, which can only make the fence refuse more, so it stays in the shipped code; with it set even `initialize` is withheld, which the test asserts (2026-12-11, F0). 5 tests in `test/failclosed.test.ts`, suite 93/93.
 - ISC-10, 34 (revised): `test/transport.test.ts -t "malformed"`, `-t "duplicate keys"` and `test/jsonguard.test.ts` — client garbage is answered with -32700 and never reaches the server, a duplicate-key message is answered with -32600, server garbage is dropped and never reaches the client, and the log row is `blocked` with `failure_class` (2026-12-11, F1). Suite 101/101. The duplicate-key guard (`src/jsonguard.ts`) leaves every other message byte for byte as it was, so ISC-7 and ISC-8 (byte-identical passthrough) still hold. Prompted by the automated security review of the `ts-implementation` push, which found a parser differential in the client path, in duplicate keys, and in unparseable server output. A second review pass found that keys other parsers merge were not treated as duplicates: the guard now folds case (Go's decoder matches struct fields case-insensitively) and lone surrogates before comparing, using lower, upper, lower so the long s and the Kelvin sign fold to `s` and `k` (a third pass found plain `toLowerCase` missed those; refusing every non-ASCII key was rejected because it would block ordinary Turkish data keys; a fourth pass added the Turkish dotted and dotless i as plain `i`, since a locale-aware parser may merge them and an `isim` / `İsim` pair never occurs legitimately in one object, and the decomposed `i` plus combining dot is folded the same way; the fold has now been tightened four times, so further variants are expected to be diminishing returns and any real fix is the design choice of re-serializing, which was declined), so `{"name":..,"Name":..}` is refused; re-serializing every message instead was rejected because it would change large integers and break byte-identical passthrough (2026-12-11).
+- ISC-63 to 67: `test/gate.test.ts` — 13 tests: exit codes 0, 3 and 1 through the CLI, fail-on modes, SARIF copied only when produced, an empty or scoreless report is an error, a command past the timeout is killed (2026-12-11, F6). Suite 115/115. The gate substitutes only `{json}`, `{sarif}` and `{fail_under}`, which are fresh mkdtemp paths and a number, so the template needs no quoting of its own; the template itself is operator-supplied CI configuration and runs through `sh -c`, the same trust as the CI script around it.
 - Still open: ISC-32 (timed fresh-machine quickstart; needs a throwaway container the repo does not ship).
 
 ## Articulation Log
