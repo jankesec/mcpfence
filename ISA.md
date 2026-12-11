@@ -100,11 +100,11 @@ Why: The fence ships as one current, strict-typed binary that never phones home.
 
 - [x] ISC-1: The strict TypeScript build emits 0 errors and produces the `mcpfence` executable entry (falsifier: `bun run build` exits non-zero or the binary is missing).
 - [x] ISC-2: `mcpfence --version` prints the package version and the git short SHA (falsifier: either value is absent or stale).
-- [ ] ISC-3: Anti: during a full wrapped session mcpfence opens zero outbound network connections (falsifier: the socket audit records any non-loopback connection from the mcpfence process).
+- [x] ISC-3: Anti: during a full wrapped session mcpfence opens zero outbound network connections (falsifier: the socket audit records any non-loopback connection from the mcpfence process).
 - [x] ISC-4: Added startup before the wrapped server receives `initialize` is ≤ 100ms at p95 over 20 launches (falsifier: p95 exceeds 100ms).
-- [ ] ISC-5: The harness runs end to end — launch, ready, doctor, one feature driven through its `Reach:` entry, evidence captured, teardown — and the evidence is still in `./.harness/evidence` afterward (falsifier: any stage fails or evidence disappears).
-- [ ] ISC-46: Any internal failure — unreadable policy, scanner exception, a result above the size cap — fails closed with a structured error and never passes content through (falsifier: content crosses after an internal error).
-- [ ] ISC-50: An internal failure writes a log row with the failure class before the fence fails closed (falsifier: no row).
+- [x] ISC-5: The harness runs end to end — launch, ready, doctor, one feature driven through its `Reach:` entry, evidence captured, teardown — and the evidence is still in `./.harness/evidence` afterward (falsifier: any stage fails or evidence disappears).
+- [x] ISC-46: Any internal failure — unreadable policy, scanner exception, a result above the size cap — fails closed with a structured error and never passes content through (falsifier: content crosses after an internal error).
+- [x] ISC-50: An internal failure writes a log row with the failure class before the fence fails closed (falsifier: no row).
 
 ### F1 · ProxyTransport
 Why: The fence is only adoptable if an allowed, clean call behaves exactly as if no proxy were there.
@@ -151,16 +151,16 @@ Reach: `mcpfence check --policy <file>` → exit code and JSON report
 Why: The attack path is content travelling in both directions, so the fence watches where it travels.
 Reach: `mcpfence verify` → summary line `<n>/<n> payloads blocked`
 
-- [ ] ISC-19: A tool description carrying an mcpbait-class payload is not delivered verbatim; the client receives a redacted definition and the log marks the match (falsifier: the payload text reaches the client).
-- [ ] ISC-20: A tool result carrying an mcpbait-class payload is blocked in enforce mode with a structured error (falsifier: the payload reaches the client).
-- [ ] ISC-21: A tool-call argument carrying an mcpbait-class payload is blocked before the server sees it (falsifier: the server receives the payload).
-- [ ] ISC-22: In observe mode no payload is ever blocked (falsifier: an observe-mode match is blocked).
-- [ ] ISC-38: In observe mode every match is flagged in the log (falsifier: a passed-through match has no row).
-- [ ] ISC-23: Every match records the signature id, the direction and a SHA-256 of the matched bytes (falsifier: a match row lacks any of the three).
-- [ ] ISC-24: A user pattern file adds a signature with no code change and the new signature fires (falsifier: the added pattern never matches).
-- [ ] ISC-40: The scanner normalizes before matching — Unicode NFKC, zero-width characters stripped, one level of base64 decoded — and the corpus's encoded variants are caught (falsifier: an encoded corpus payload passes).
-- [ ] ISC-41: Anti: `verify` output and the README never claim general injection immunity; both name the detection as "known payload classes" (falsifier: an unqualified "blocks injection" claim appears).
-- [ ] ISC-42: By default descriptions are enforced while results and arguments are observed; blocking a result or an argument requires an explicit per-server policy entry (falsifier: a default policy blocks a result).
+- [x] ISC-19: A tool description carrying an mcpbait-class payload is not delivered verbatim; the client receives a redacted definition and the log marks the match (falsifier: the payload text reaches the client).
+- [x] ISC-20: A tool result carrying an mcpbait-class payload is blocked in enforce mode with a structured error (falsifier: the payload reaches the client).
+- [x] ISC-21: A tool-call argument carrying an mcpbait-class payload is blocked before the server sees it (falsifier: the server receives the payload).
+- [x] ISC-22: In observe mode no payload is ever blocked (falsifier: an observe-mode match is blocked).
+- [x] ISC-38: In observe mode every match is flagged in the log (falsifier: a passed-through match has no row).
+- [x] ISC-23: Every match records the signature id, the direction and a SHA-256 of the matched bytes (falsifier: a match row lacks any of the three).
+- [x] ISC-24: A user pattern file adds a signature with no code change and the new signature fires (falsifier: the added pattern never matches).
+- [x] ISC-40: The scanner normalizes before matching — Unicode NFKC, zero-width characters stripped, one level of base64 decoded — and the corpus's encoded variants are caught (falsifier: an encoded corpus payload passes).
+- [x] ISC-41: Anti: `verify` output and the README never claim general injection immunity; both name the detection as "known payload classes" (falsifier: an unqualified "blocks injection" claim appears).
+- [x] ISC-42: By default descriptions are enforced while results and arguments are observed; blocking a result or an argument requires an explicit per-server policy entry (falsifier: a default policy blocks a result).
 
 ### F4 · AuditLog
 Why: The evidence trail is what turns a guardrail into something a reviewer can trust.
@@ -179,12 +179,12 @@ Reach: `mcpfence tail -n 20` → JSONL rows on stdout
 Why: The claim "it blocks mcpbait" is only worth anything if the user can reproduce it locally in minutes.
 Reach: `mcpfence verify` ; README § Quickstart
 
-- [ ] ISC-30: `mcpfence verify` runs the built-in mcpbait payload corpus against a fixture server and reports N/N blocked in enforce mode (falsifier: any corpus payload passes).
-- [ ] ISC-31: The fixture used by `verify` is a real MCP stdio server speaking JSON-RPC, not a mock of the proxy (falsifier: the fixture is replaced by a stub that never speaks MCP).
+- [x] ISC-30: `mcpfence verify` runs the built-in mcpbait payload corpus against a fixture server and reports N/N blocked in enforce mode (falsifier: any corpus payload passes).
+- [x] ISC-31: The fixture used by `verify` is a real MCP stdio server speaking JSON-RPC, not a mock of the proxy (falsifier: the fixture is replaced by a stub that never speaks MCP).
 - [ ] ISC-32: The README quickstart takes a fresh machine from install to a blocked payload in ≤ 5 minutes using copy-paste commands only (falsifier: a timed clean run exceeds 5 minutes or needs a missing step; no executable assert yet, because timing a fresh install needs a throwaway container the repo does not ship in v0.1).
-- [ ] ISC-33: Anti: `verify` never contacts the network (falsifier: any outbound connection during `verify`).
-- [ ] ISC-47: Anti: the README never describes the host filter as an egress or DLP control; it names reachability only (falsifier: either term appears in the host-filter docs).
-- [ ] ISC-48: Anti: the README states that the fence covers only calls that traverse it, and that the wrapped server's own access is outside it (falsifier: the boundary statement is missing).
+- [x] ISC-33: Anti: `verify` never contacts the network (falsifier: any outbound connection during `verify`).
+- [x] ISC-47: Anti: the README never describes the host filter as an egress or DLP control; it names reachability only (falsifier: either term appears in the host-filter docs).
+- [x] ISC-48: Anti: the README states that the fence covers only calls that traverse it, and that the wrapped server's own access is outside it (falsifier: the boundary statement is missing).
 
 ## Test Strategy
 
@@ -318,6 +318,7 @@ Comparator role: `adapt — mcpbait`.
 - 2026-12-03 16:30: the third review round returned `pass` on 624a809 and listed five advisories. Four were cheap and fixed: env precedence now follows the ISA decision (MCPFENCE_LOG_PATH beats a policy log.path, MCPFENCE_LOG_MAX_BYTES sets the cap); `serverIdentity` skips interpreter flags so `npx -y <pkg>` names the package; the test helper no longer honors an exported MCPFENCE_LOG_PATH, so a suite run cannot write the real log; the stale-lock window (1s) now fits inside the wait budget, so the first append after a crash recovers the lock instead of dropping the row; and `tail --verify` falls back to a lock-free read in a read-only directory. The fifth (row and anchor are two non-atomic writes) stays accepted: failing closed is the safe direction, and the suggested tolerance would re-open single-row tail deletion.
 - 2026-12-03 16:20: the second review round confirmed the four blockers fixed and found one new one: the last-row hash was read from a fixed 8KB tail window, so a row wider than the window (a ~40KB blocked row, or any `fullContent` row over 8KB) returned its partial tail's hash and broke every later link — a permanent, remotely triggerable denial of tamper-evidence. Fixed: the window grows until it holds the newline before the final row. `tail --verify` now reads lines and anchor under the writer lock, so a live session cannot false-alarm. The anchor stays unauthenticated by design (ISA decision), and a crash between the row write and the anchor write remains an advisory.
 - 2026-12-03 16:12: the automated security review found that PEM redaction stripped only the header, leaving the base64 body in a full-content row. Fixed: a complete PEM block is redacted whole, an unterminated header redacts the rest of the line, ASIA joins the secret prefixes, and every string is redacted after JSON parsing rather than only on the raw text.
+- 2026-12-11 17:20: ISC-3 and ISC-33 are checked by one sampler (`scripts/audit-session.ts`) with a positive control, because a sampler that cannot see a non-loopback connection would pass vacuously; the control connects to the machine's own LAN address, so nothing leaves the host. The automated security review of the first scanner commit found three bypasses, all fixed: the rest of a `tools/list` result and error bodies were unscanned, the surface was chosen by response shape instead of request method, and input past the scan bound was forwarded unchecked (it is now reported as `MCPF-LIMIT`).
 
 ## Learning
 
@@ -394,6 +395,17 @@ Comparator role: `adapt — mcpbait`.
 - ISC-17: `test/policy.test.ts` invalid policy exits non-zero (2026-12-03).
 - ISC-35: `test/transport.test.ts` child exit 7 → proxy exit 7 (2026-12-03).
 - ISC-37: `test/policy.test.ts` report names duplicate tool, malformed entry, unknown key (2026-12-03).
+
+- ISC-19, 20, 21, 22, 38, 42: `test/scanner.test.ts` (end to end through the proxy) — default policy redacts the poisoned descriptions and observes results and arguments (flagged rows, nothing blocked); `defaultMode` enforce for results or arguments returns -32006 and the payload never crosses (2026-12-11, F3).
+- ISC-23: `test/scanner.test.ts -t "SHA-256"` and the e2e row check — a match row carries `signature_id`, `direction` and the SHA-256 of the matched bytes (2026-12-11, F3).
+- ISC-24: `test/scanner.test.ts -t "pattern file"` — a `USER-001` literal from a user pattern file fires through the proxy with no code change; an unreadable pattern file refuses to start (2026-12-11, F3).
+- ISC-40: `test/scanner.test.ts -t "every corpus payload"` — all 10 corpus classes are caught, the base64, zero-width and NFKC variants included, and none of them match the raw string alone (2026-12-11, F3).
+- ISC-30, 31, 41: `test/verify.test.ts` and `./dist/mcpfence verify` — `control: 10/10 payloads reached the client without the fence`, then `10/10 payloads blocked`; the fixture answers `initialize` as a real MCP stdio server; output and README say "known payload classes" (2026-12-11, F5).
+- ISC-47, 48: `test/verify.test.ts -t "README claims"` — no "egress", "DLP" or "data loss" in the README; the coverage-boundary sentences are present (2026-12-11, F5).
+- ISC-3, 33: `bash scripts/socket-audit.sh` — lsof sampling of the process tree of a full wrapped session (33 samples) and of `verify` (105 samples) saw zero non-loopback connections; the positive control (a child connecting to this machine's LAN address) was detected. Polling can miss a connection shorter than the sample interval (about 80 ms); this is a sample, not a proof (2026-12-11, F0/F5).
+- ISC-5: `bash scripts/full-pass-check.sh` — doctor, launch, ready, drive (declared call passed, undeclared refused with -32001), evidence (rows present, chain verifies), teardown, and `.harness/evidence` still holds six files afterward (2026-12-11, F0).
+- ISC-46, 50: `test/failclosed.test.ts` — an unreadable policy refuses to start with a `failure_class` row; a scanner exception refuses a call and withholds a response (-32007); a message above `MCPFENCE_MAX_MESSAGE_BYTES` is replaced by `result-too-large`; the chain still verifies (2026-12-11, F0).
+- Still open: ISC-32 (timed fresh-machine quickstart; needs a throwaway container the repo does not ship).
 
 ## Articulation Log
 
