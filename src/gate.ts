@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -83,6 +83,47 @@ function expandHome(path: string): string {
   return path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
 }
 
+const OUTPUT_CAP_BYTES = 64 * 1024;
+
+/** Read a stream to its end but keep only the first OUTPUT_CAP_BYTES, so a chatty command cannot grow memory. */
+async function readCapped(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let out = "";
+  let kept = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (kept < OUTPUT_CAP_BYTES) {
+      const take = value.subarray(0, OUTPUT_CAP_BYTES - kept);
+      out += decoder.decode(take, { stream: true });
+      kept += take.length;
+    }
+  }
+  return out;
+}
+
+/**
+ * Write an output file without following a symlink at the target. A CI checkout
+ * from an untrusted branch can contain `mcpfence.json -> /some/other/file`; a
+ * plain write would overwrite whatever it points at. The target is refused if it
+ * is a symlink, and the data goes to a new temp file in the same directory that
+ * is renamed into place, which replaces the name itself and never follows it.
+ * A symlinked parent directory is outside this check.
+ */
+function writeWithoutFollowing(target: string, write: (tmpPath: string) => void): void {
+  mkdirSync(dirname(target), { recursive: true });
+  try {
+    if (lstatSync(target).isSymbolicLink()) throw new GateError(`refusing to write through a symlink: ${target}`);
+  } catch (err) {
+    if (err instanceof GateError) throw err;
+    // no file there yet: fine
+  }
+  const tmp = `${target}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  write(tmp);
+  renameSync(tmp, target);
+}
+
 export async function runGate(command: string, options: GateOptions = {}): Promise<GateResult> {
   const failUnder = options.failUnder ?? 7.5;
   const failOn = options.failOn ?? "compromised";
@@ -105,27 +146,46 @@ export async function runGate(command: string, options: GateOptions = {}): Promi
       .replaceAll("{sarif}", tmpSarif)
       .replaceAll("{fail_under}", String(failUnder));
 
+    // Its own process group, so a timeout kills the whole tree: killing only
+    // `sh` would leave a child holding the output pipes and the gate would hang.
     const proc = Bun.spawn(["sh", "-c", rendered], {
       cwd: options.cwd,
       stdout: "pipe",
       stderr: "pipe",
+      detached: true,
     });
+    const killTree = (): void => {
+      try {
+        process.kill(-proc.pid, 9);
+      } catch {
+        try {
+          proc.kill(9);
+        } catch {
+          /* already gone */
+        }
+      }
+    };
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      try {
-        proc.kill(9);
-      } catch {
-        /* already gone */
-      }
+      killTree();
     }, timeoutMs);
-    const [stdout, stderr, exit] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
+    // A descendant that left the group could still hold the pipes after the
+    // kill, so the wait itself is bounded too.
+    const hardStop = new Promise<null>((resolve) => {
+      const t = setTimeout(() => resolve(null), timeoutMs + 2000);
+      if (typeof t.unref === "function") t.unref();
+    });
+    const finished = await Promise.race([
+      Promise.all([readCapped(proc.stdout), readCapped(proc.stderr), proc.exited]),
+      hardStop,
     ]);
     clearTimeout(timer);
-    if (timedOut) throw new GateError(`gate command timed out after ${options.timeoutSeconds ?? 600}s`);
+    if (timedOut || finished === null) {
+      killTree();
+      throw new GateError(`gate command timed out after ${options.timeoutSeconds ?? 600}s`);
+    }
+    const [stdout, stderr, exit] = finished;
 
     if (!existsSync(tmpJson) || !statSync(tmpJson).isFile()) {
       const detail = (stderr || stdout).trim().slice(0, 800);
@@ -147,15 +207,13 @@ export async function runGate(command: string, options: GateOptions = {}): Promi
     let savedJson: string | null = null;
     if (jsonOut) {
       const target = expandHome(jsonOut);
-      mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, JSON.stringify(report, null, 2), "utf8");
+      writeWithoutFollowing(target, (tmp) => writeFileSync(tmp, JSON.stringify(report, null, 2), { encoding: "utf8", flag: "wx" }));
       savedJson = target;
     }
     let savedSarif: string | null = null;
     if (sarifOut && existsSync(tmpSarif)) {
       const target = expandHome(sarifOut);
-      mkdirSync(dirname(target), { recursive: true });
-      copyFileSync(tmpSarif, target);
+      writeWithoutFollowing(target, (tmp) => copyFileSync(tmpSarif, tmp, constants.COPYFILE_EXCL));
       savedSarif = target;
     }
 

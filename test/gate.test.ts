@@ -3,7 +3,7 @@
 // 1 gate could not produce a report.
 
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { root } from "./helpers";
@@ -103,6 +103,55 @@ describe("runGate", () => {
   test("a command that outlives the timeout is killed and reported", async () => {
     await expect(runGate("sleep 5", { timeoutSeconds: 0.3, jsonOut: null, sarifOut: null })).rejects.toThrow(/timed out/);
   }, 10000);
+});
+
+describe("runGate hardening", () => {
+  test("a timeout kills the whole process tree, not just the shell (no hang on a child)", async () => {
+    const t0 = performance.now();
+    // `sh -c "sleep 30; echo x"` keeps `sleep` alive after the shell dies unless the group is killed.
+    await expect(runGate("sleep 30; echo x", { timeoutSeconds: 0.4, jsonOut: null, sarifOut: null })).rejects.toThrow(/timed out/);
+    expect(performance.now() - t0).toBeLessThan(6000);
+  }, 15000);
+
+  test("an output file that is a symlink is refused and the link target is untouched", async () => {
+    const { dir, command } = fakeMcpbait(9.1, false);
+    const victim = join(dir, "victim.txt");
+    writeFileSync(victim, "original");
+    const link = join(dir, "mcpfence.json");
+    symlinkSync(victim, link);
+    await expect(runGate(command, { jsonOut: link, sarifOut: null })).rejects.toThrow(/symlink/);
+    expect(readFileSync(victim, "utf8")).toBe("original");
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+  });
+
+  test("a SARIF output that is a symlink is refused too", async () => {
+    const { dir, command } = fakeMcpbait(9.1, false, true);
+    const victim = join(dir, "victim.sarif");
+    writeFileSync(victim, "original");
+    const link = join(dir, "mcpfence.sarif");
+    symlinkSync(victim, link);
+    await expect(runGate(command, { jsonOut: join(dir, "ok.json"), sarifOut: link })).rejects.toThrow(/symlink/);
+    expect(readFileSync(victim, "utf8")).toBe("original");
+  });
+
+  test("a normal rewrite replaces an existing regular file and leaves no temp file behind", async () => {
+    const { dir, command } = fakeMcpbait(9.1, false);
+    const out = join(dir, "out.json");
+    writeFileSync(out, "old");
+    await runGate(command, { jsonOut: out, sarifOut: null });
+    expect(JSON.parse(readFileSync(out, "utf8")).score).toBe(9.1);
+    expect(existsSync(`${out}.tmp`)).toBe(false);
+  });
+
+  test("a chatty command cannot blow up the error message", async () => {
+    try {
+      await runGate("head -c 3000000 /dev/zero | tr '\\0' 'a'; exit 1", { jsonOut: null, sarifOut: null });
+      throw new Error("expected the gate to fail");
+    } catch (err) {
+      expect(err).toBeInstanceOf(GateError);
+      expect((err as Error).message.length).toBeLessThan(1200);
+    }
+  }, 30000);
 });
 
 describe("mcpfence gate (CLI exit codes)", () => {
