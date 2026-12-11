@@ -21,7 +21,16 @@ export interface Policy {
   };
   batchTimeoutMs: number;
   log: LogPolicy;
+  /**
+   * Per-surface scan mode (ISC-42). Defaults: descriptions are enforced, results
+   * and arguments are observed; blocking either needs an explicit "enforce".
+   */
+  modes: { descriptions: ScanMode; results: ScanMode; arguments: ScanMode };
+  /** Optional user signature file (ISC-24), loaded at start; a bad file refuses to start. */
+  patternFile?: string;
 }
+
+export type ScanMode = "enforce" | "observe";
 
 export interface Defect {
   class: string;
@@ -34,7 +43,7 @@ export interface PolicyLoad {
   defects: Defect[];
 }
 
-const TOP_KEYS = ["defaultMode", "tools", "requests", "batchTimeoutMs", "log"];
+const TOP_KEYS = ["defaultMode", "tools", "requests", "batchTimeoutMs", "log", "patternFile"];
 const MODE_KEYS = ["descriptions", "results", "arguments"];
 const TOOL_ENTRY_KEYS = ["hosts", "urlArgs"];
 const REQUEST_KEYS = ["sampling/createMessage", "elicitation", "roots"];
@@ -55,6 +64,7 @@ export function emptyPolicy(): Policy {
     requests: { "sampling/createMessage": false, elicitation: false, roots: false },
     batchTimeoutMs: 30000,
     log: {},
+    modes: { descriptions: "enforce", results: "observe", arguments: "observe" },
   };
 }
 
@@ -109,7 +119,11 @@ export function parseAndValidate(raw: string): PolicyLoad {
     defects.push({ class: "unknown key", path: key, message: `unknown key "${key}"` });
   }
 
-  // defaultMode (validated here; consumed by the injection-scan slice F3).
+  if ("patternFile" in root && (typeof root.patternFile !== "string" || root.patternFile.length === 0)) {
+    defects.push({ class: "malformed entry", path: "patternFile", message: "patternFile must be a non-empty string path" });
+  }
+
+  // defaultMode (validated here; consumed by the injection scanner).
   if ("defaultMode" in root) {
     const dm = root.defaultMode;
     if (dm === null || typeof dm !== "object" || Array.isArray(dm)) {
@@ -299,6 +313,19 @@ function normalize(root: Record<string, unknown>): Policy {
     policy.requests["sampling/createMessage"] = r["sampling/createMessage"] === true;
     policy.requests.elicitation = r.elicitation === true;
     policy.requests.roots = r.roots === true;
+  }
+
+  const dm = root.defaultMode;
+  if (dm !== null && typeof dm === "object" && !Array.isArray(dm)) {
+    const d = dm as Record<string, unknown>;
+    for (const key of MODE_KEYS as ("descriptions" | "results" | "arguments")[]) {
+      const value = d[key];
+      if (value === "enforce" || value === "observe") policy.modes[key] = value;
+    }
+  }
+
+  if (typeof root.patternFile === "string" && root.patternFile.length > 0) {
+    policy.patternFile = root.patternFile;
   }
 
   const t = root.batchTimeoutMs;

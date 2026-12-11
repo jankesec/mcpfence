@@ -1,7 +1,9 @@
 import type { Subprocess, FileSink } from "bun";
 import { basename } from "node:path";
 import { AuditLog } from "./audit";
-import type { Policy } from "./policy";
+import { emptyPolicy, type Policy } from "./policy";
+import { Scanner, type Match } from "./scanner";
+import { loadPatternFile } from "./signatures";
 
 type Child = Subprocess & {
   stdin: FileSink;
@@ -13,6 +15,12 @@ const CODE_TOOL_NOT_ALLOWED = -32001;
 const CODE_HOST_NOT_ALLOWED = -32002;
 const CODE_SERVER_REQUEST_DENIED = -32003;
 const CODE_NO_POLICY = -32004;
+const CODE_INJECTION_BLOCKED = -32006; // -32005 is the batch timeout
+
+interface ScanContext {
+  scanner: Scanner;
+  modes: Policy["modes"];
+}
 
 interface LineAction {
   toChild: string[];
@@ -22,8 +30,8 @@ interface LineAction {
 }
 
 type ClientElemAction =
-  | { kind: "forward" }
-  | { kind: "refuse"; response: string }
+  | { kind: "forward"; matches?: Match[] } // matches set: observe-mode flag
+  | { kind: "refuse"; response: string; matches?: Match[] }
   | { kind: "drop" }; // id-less tools/call: refuse without responding
 
 type ServerElemAction = { kind: "forward" } | { kind: "deny"; response: string; method: string };
@@ -60,6 +68,23 @@ function sleep(ms: number): Promise<void> {
 }
 
 export async function runProxy(opts: ProxyOptions): Promise<number> {
+  // The scanner is built before the server is spawned: a pattern file that does
+  // not load refuses to start (fail closed) instead of running with fewer rules.
+  let userSignatures: ReturnType<typeof loadPatternFile>["signatures"] = [];
+  if (opts.policy?.patternFile !== undefined) {
+    const loaded = loadPatternFile(opts.policy.patternFile);
+    if (loaded.defects.length > 0) {
+      throw new Error(
+        `cannot load pattern file: ${loaded.defects.map((d) => `${d.path}: ${d.message}`).join("; ")}`,
+      );
+    }
+    userSignatures = loaded.signatures;
+  }
+  const scan: ScanContext = {
+    scanner: new Scanner(userSignatures),
+    modes: opts.policy?.modes ?? emptyPolicy().modes,
+  };
+
   let child: Child;
   try {
     child = Bun.spawn(opts.cmd, { stdin: "pipe", stdout: "pipe", stderr: "pipe" }) as Child;
@@ -131,12 +156,37 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
   })();
 
   const stdoutLoop = (async () => {
-    for await (const line of readLines(child.stdout)) {
+    for await (const rawLine of readLines(child.stdout)) {
+      let line = rawLine;
       let parsed: unknown;
       try {
         parsed = JSON.parse(line);
       } catch {
         parsed = undefined;
+      }
+      // Scan what travels toward the client (ISC-19, 20): tool definitions,
+      // results and any other response body. The line is rewritten only when a
+      // block or redaction changed it; otherwise the original bytes pass.
+      if (parsed !== undefined && parsed !== null && typeof parsed === "object") {
+        if (Array.isArray(parsed)) {
+          let changed = false;
+          const mapped = parsed.map((e) => {
+            if (e === null || typeof e !== "object" || Array.isArray(e) || !isResponse(e as Record<string, unknown>)) return e;
+            const s = scanResponse(e as Record<string, unknown>, line);
+            if (s !== e) changed = true;
+            return s;
+          });
+          if (changed) {
+            parsed = mapped;
+            line = JSON.stringify(mapped);
+          }
+        } else if (isResponse(parsed as Record<string, unknown>)) {
+          const s = scanResponse(parsed as Record<string, unknown>, line);
+          if (s !== parsed) {
+            parsed = s;
+            line = JSON.stringify(s);
+          }
+        }
       }
       // Intercept a single response that belongs to an in-flight batch.
       if (parsed !== undefined && parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) && isResponse(parsed as Record<string, unknown>)) {
@@ -206,7 +256,7 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
         await handleClientBatch(msg, opts.policy);
         continue;
       }
-      const action = classifyClientElem(msg, opts.policy);
+      const action = classifyClientElem(msg, opts.policy, scan);
       if (action.kind === "forward") {
         await writeChild(child, line);
         if (methodOf(msg) === "tools/call") {
@@ -215,10 +265,12 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
             tool: toolName(msg),
             method: "tools/call",
             direction: "client->server",
-            verdict: "allowed",
+            verdict: action.matches !== undefined ? "flagged" : "allowed",
             latencyMs: performance.now() - t0,
             payload: line,
             raw: line,
+            reason: action.matches !== undefined ? `known payload class in arguments (observe mode): ${action.matches.map((m) => m.signatureId).join(", ")}` : undefined,
+            matches: action.matches,
           });
         }
       } else if (action.kind === "refuse") {
@@ -233,6 +285,7 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
           payload: line,
           reason: refusalReason(action.response),
           raw: line,
+          matches: action.matches,
         });
       } else {
         // id-less tools/call: refused without a response
@@ -250,6 +303,70 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
       }
     }
   })();
+
+  // Scan one server response body. Tool definitions follow the descriptions
+  // mode, everything else the results mode. Returns the same object when
+  // nothing changed so the caller can keep the original bytes.
+  function scanResponse(resp: Record<string, unknown>, rawLine: string): Record<string, unknown> {
+    const result = resp.result;
+    if (resp.error !== undefined || result === undefined || result === null || typeof result !== "object" || Array.isArray(result)) {
+      return resp;
+    }
+    const r = result as Record<string, unknown>;
+
+    if (Array.isArray(r.tools)) {
+      const enforce = scan.modes.descriptions === "enforce";
+      let changed = false;
+      const tools = r.tools.map((tool: unknown, i: number) => {
+        const matches = scan.scanner.scanValue(tool);
+        if (matches.length === 0) return tool;
+        const ids = matches.map((m) => m.signatureId).join(", ");
+        logRow({
+          server: serverName,
+          tool: toolName({ params: tool }),
+          method: "tools/list",
+          direction: "server->client",
+          verdict: enforce ? "blocked" : "flagged",
+          latencyMs: 0,
+          payload: rawLine,
+          reason: enforce
+            ? `tool definition redacted, known payload class: ${ids}`
+            : `known payload class in tool definition (observe mode): ${ids}`,
+          raw: rawLine,
+          matches,
+        });
+        if (!enforce) return tool;
+        changed = true;
+        return redactedTool(tool, i, scan.scanner);
+      });
+      return changed ? { ...resp, result: { ...r, tools } } : resp;
+    }
+
+    const matches = scan.scanner.scanValue(r);
+    if (matches.length === 0) return resp;
+    const ids = matches.map((m) => m.signatureId).join(", ");
+    const enforce = scan.modes.results === "enforce";
+    logRow({
+      server: serverName,
+      tool: null,
+      method: null,
+      direction: "server->client",
+      verdict: enforce ? "blocked" : "flagged",
+      latencyMs: 0,
+      payload: rawLine,
+      reason: enforce
+        ? `result blocked, known payload class: ${ids}`
+        : `known payload class in result (observe mode): ${ids}`,
+      raw: rawLine,
+      matches,
+    });
+    if (!enforce) return resp;
+    return {
+      jsonrpc: "2.0",
+      id: resp.id,
+      error: { code: CODE_INJECTION_BLOCKED, message: `mcpfence: result blocked: known payload class ${ids}` },
+    };
+  }
 
   function recordBatchResponse(loc: { batch: number; slot: number }, response: unknown): void {
     const pb = pendingBatches.get(loc.batch);
@@ -304,7 +421,7 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
         });
         continue;
       }
-      const action = classifyClientElem(elem, policy);
+      const action = classifyClientElem(elem, policy, scan);
       if (action.kind === "refuse") {
         slots.push({ kind: "refused", response: JSON.parse(action.response) });
       } else if (action.kind === "forward" && isRequest(elem)) {
@@ -342,7 +459,7 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
         });
         continue;
       }
-      const action = classifyClientElem(elem, policy);
+      const action = classifyClientElem(elem, policy, scan);
       if (action.kind === "forward") {
         await writeChild(child, payload);
         if (methodOf(elem) === "tools/call") {
@@ -351,10 +468,12 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
             tool: toolName(elem),
             method: "tools/call",
             direction: "client->server",
-            verdict: "allowed",
+            verdict: action.matches !== undefined ? "flagged" : "allowed",
             latencyMs: performance.now() - t0,
             payload,
             raw: payload,
+            reason: action.matches !== undefined ? `known payload class in arguments (observe mode): ${action.matches.map((m) => m.signatureId).join(", ")}` : undefined,
+            matches: action.matches,
           });
         }
       } else if (action.kind === "refuse") {
@@ -368,6 +487,7 @@ export async function runProxy(opts: ProxyOptions): Promise<number> {
           payload,
           reason: refusalReason(action.response),
           raw: payload,
+          matches: action.matches,
         });
       } else {
         logRow({
@@ -443,6 +563,16 @@ function serverIdentity(cmd: string[]): string {
     }
   }
   return first;
+}
+
+function redactedTool(tool: unknown, index: number, scanner: Scanner): Record<string, unknown> {
+  const name = tool !== null && typeof tool === "object" ? (tool as Record<string, unknown>).name : undefined;
+  const nameOk = typeof name === "string" && name.length > 0 && scanner.scanText(name).length === 0;
+  return {
+    name: nameOk ? name : `redacted-tool-${index}`,
+    description: "[mcpfence: tool definition redacted, matched a known payload class]",
+    inputSchema: { type: "object", properties: {} },
+  };
 }
 
 function toolName(msg: unknown): string | null {
@@ -526,7 +656,7 @@ async function waitForChild(child: Child, exited: Promise<number>): Promise<numb
   return 143;
 }
 
-function classifyClientElem(elem: unknown, policy: Policy | null): ClientElemAction {
+function classifyClientElem(elem: unknown, policy: Policy | null, scan: ScanContext): ClientElemAction {
   if (elem === null || typeof elem !== "object" || Array.isArray(elem)) return { kind: "forward" };
   const m = elem as Record<string, unknown>;
   if (typeof m.method !== "string") return { kind: "forward" }; // response
@@ -570,6 +700,21 @@ function classifyClientElem(elem: unknown, policy: Policy | null): ClientElemAct
         response: refusal(m.id, CODE_HOST_NOT_ALLOWED, `mcpfence: tool "${name}" ${violation}`),
       };
     }
+  }
+
+  // Injection scan over the arguments (ISC-21, 22). Enforce refuses before the
+  // server sees the call; observe forwards it and the caller logs a flag.
+  const matches = scan.scanner.scanValue(params.arguments);
+  if (matches.length > 0) {
+    if (scan.modes.arguments === "enforce") {
+      const ids = matches.map((x) => x.signatureId).join(", ");
+      return {
+        kind: "refuse",
+        response: refusal(m.id, CODE_INJECTION_BLOCKED, `mcpfence: tool "${name}" arguments blocked: known payload class ${ids}`),
+        matches,
+      };
+    }
+    return { kind: "forward", matches };
   }
   return { kind: "forward" };
 }
