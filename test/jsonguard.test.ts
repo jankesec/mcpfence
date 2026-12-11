@@ -27,6 +27,8 @@ describe("duplicate keys", () => {
     // the Turkish dotted and dotless i merge with "i" the way a locale-aware parser would
     expect(hasDuplicateKeys('{"isim":1,"İsim":2}')).toBe(true);
     expect(hasDuplicateKeys('{"id":1,"ıd":2}')).toBe(true);
+    // the decomposed form (i + combining dot above) is the same key as the precomposed İ
+    expect(hasDuplicateKeys('{"İd":1,"i\\u0307d":2}')).toBe(true);
     // non-ASCII keys that are really different, such as Turkish data keys, are not refused
     expect(hasDuplicateKeys('{"İsim":1,"soyad":2,"dosyaAdı":3}')).toBe(false);
     // genuinely different keys stay fine

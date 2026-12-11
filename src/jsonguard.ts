@@ -68,7 +68,7 @@ export function hasDuplicateKeys(text: string): boolean {
         // The Turkish dotted and dotless i are mapped to plain "i" first: a
         // locale-aware parser may merge them with it, and a key pair like
         // "isim" / "İsim" never occurs legitimately in one object.
-        const key = readString().toWellFormed().replace(/[İı]/g, "i").toLowerCase().toUpperCase().toLowerCase();
+        const key = readString().toWellFormed().replace(/i̇|[İı]/gi, "i").toLowerCase().toUpperCase().toLowerCase();
         if (keys.has(key)) return true;
         keys.add(key);
         skipWs();
