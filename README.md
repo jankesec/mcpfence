@@ -60,6 +60,25 @@ Each line is one JSON object:
 {"ts":"2026-12-11T14:00:00Z","event":"blocked","method":"tools/call","tool":"write_file","reason":"tool 'write_file' is not allowlisted","request_id":1,"duration_ms":0.4}
 ```
 
+## CI gate
+
+`mcpfence gate` runs an mcpbait command in CI, normalizes its JSON report, copies
+SARIF when the command produces it, and exits non-zero when the assessment fails
+the configured threshold.
+
+```bash
+uv run mcpfence gate \
+  --command 'mcpbait report --json {json} --sarif {sarif} --fail-under {fail_under}' \
+  --fail-under 7.5 \
+  --fail-on compromised \
+  --json-out mcpfence.json \
+  --sarif-out mcpfence.sarif
+```
+
+Exit codes: `0` pass, `3` threshold/verdict failure, `1` gate could not run or
+produce a JSON report. The command template receives `{json}`, `{sarif}` and
+`{fail_under}`; the command must write the mcpbait JSON report to `{json}`.
+
 ## Development
 
 ```bash
