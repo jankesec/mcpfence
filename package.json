@@ -2,6 +2,7 @@
   "name": "mcpfence",
   "version": "0.3.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Local guard for AI-agent tool calls: an allowlist proxy in front of MCP servers.",
   "scripts": {

@@ -1,6 +1,9 @@
 # mcpfence
 
-Local guard for AI-agent tool calls: an allowlist proxy in front of MCP servers that blocks known injection payload classes, filters hosts, and logs every call. The defensive counterpart to mcpbait.
+[![CI](https://github.com/jankesec/mcpfence/actions/workflows/ci.yml/badge.svg)](https://github.com/jankesec/mcpfence/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT-111)](LICENSE)
+
+Local guard for AI-agent tool calls: an allowlist proxy in front of MCP servers that blocks known injection payload classes, filters hosts, and logs every call. The defensive counterpart to [mcpbait](https://github.com/jankesec/mcpbait).
 
 ## Quickstart
 
@@ -68,3 +71,22 @@ Every proxied call writes one JSON line: timestamp, server, tool, direction, ver
 ## What the fence does not cover
 
 mcpfence covers only calls that traverse it. What the wrapped server does with its own filesystem, network or credentials is outside the fence. Detection is by known payload classes: a payload that matches none of them is not stopped, so treat the fence as one layer and not as the whole defence.
+
+## Development
+
+Requirements: [Bun](https://bun.sh) 1.3+ and `git`.
+
+```bash
+bun install
+bun test
+bun run build
+./dist/mcpfence verify
+```
+
+`bun test` runs 120 tests across policy, scanner, transport, audit log, gate, and harness suites. `ISA.md` and `extraction.md` record the design criteria, review history, and known refutations behind the implementation.
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for change rules, [`SECURITY.md`](SECURITY.md) for private vulnerability reporting, and [`CHANGELOG.md`](CHANGELOG.md) for releases.
+
+## License
+
+MIT © Sevban Dönmez
