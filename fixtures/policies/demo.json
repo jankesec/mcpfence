@@ -1,0 +1,8 @@
+{
+  "tools": {
+    "echo": {},
+    "counter": {},
+    "fetch_url": { "urlArgs": ["url"], "hosts": ["example.com"] }
+  },
+  "requests": {}
+}

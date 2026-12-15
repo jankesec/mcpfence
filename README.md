@@ -1,73 +1,60 @@
 # mcpfence
 
-Local guard for AI-agent tool calls: an allowlist proxy in front of MCP servers
-that blocks injection payloads, filters hosts, and logs every call. The
-defensive counterpart to [mcpbait](https://github.com/jankesec/mcpbait).
+[![CI](https://github.com/jankesec/mcpfence/actions/workflows/ci.yml/badge.svg)](https://github.com/jankesec/mcpfence/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT-111)](LICENSE)
 
-## What v0.1 does
+Local guard for AI-agent tool calls: an allowlist proxy in front of MCP servers that blocks known injection payload classes, filters hosts, and logs every call. The defensive counterpart to [mcpbait](https://github.com/jankesec/mcpbait).
 
-- Sits between an MCP client and one streamable-HTTP MCP server.
-- **Fails closed** on tools that are not in `allowed_tools`.
-- Scans `tools/call` arguments for injection shapes and blocks them by default.
-- Rejects URLs in arguments whose host is not in `allowed_hosts`.
-- Filters `tools/list` so the agent only sees allowlisted tools.
-- Appends one JSON line per decision to `log_path`.
-- Exposes `GET /healthz`.
+## Quickstart
 
-## What v0.1 does not do
-
-- stdio MCP transport (HTTP only for now).
-- Streaming/SSE pass-through (responses are buffered).
-- Response scanning (only requests are scanned in v0.1).
-- mcpbait signature import (the scanner interface is ready for it).
-
-## Quick start
+You need [Bun](https://bun.sh). From a clone of this repository:
 
 ```bash
-uv sync --extra dev
-cp config.example.toml config.toml
-# edit upstream_url, allowed_tools and allowed_hosts
-uv run mcpfence check --config config.toml
-uv run mcpfence serve --config config.toml
+bun install
+bun run build
+./dist/mcpfence verify
 ```
 
-Point the MCP client at `http://127.0.0.1:8765/mcp` instead of the upstream
-server. The agent no longer talks to the upstream directly.
+`verify` starts a real MCP server that serves the mcpbait payload corpus, first with no fence as a control, then behind mcpfence with every surface in enforce mode. It ends with a line like `10/10 payloads blocked`. The check covers the known payload classes in the corpus; it says nothing about attacks outside them. It opens no network connection.
 
-## Config
+Wrap a server of your own by writing a policy and putting the fence in front of it:
 
-```toml
-[server]
-host = "127.0.0.1"
-port = 8765
-upstream_url = "http://127.0.0.1:3000/mcp"
-log_path = "~/.mcpfence/audit.jsonl"
-block_on_injection = true
-timeout_seconds = 30.0
-allowed_tools = ["read_file", "search"]
-allowed_hosts = ["api.github.com", "*.githubusercontent.com"]
+```bash
+cat > policy.json <<'EOF'
+{
+  "tools": { "read_file": {} },
+  "requests": {}
+}
+EOF
+./dist/mcpfence check --policy policy.json
+./dist/mcpfence wrap --policy policy.json -- <your server command>
+./dist/mcpfence tail -n 20
 ```
 
-`allowed_tools` is required and must not be empty. `allowed_hosts` supports
-exact hosts and `*.suffix` wildcards; leave it empty only if you accept that
-URL host filtering is disabled.
+A `tools/call` for a tool that is not in the policy is refused. With no policy file, every call is refused.
 
-## Audit log
+## What it checks
 
-Each line is one JSON object:
+Content is scanned in both directions against a table of signatures for known payload classes (instruction overrides, forged system markers, credential and exfiltration requests, encoded variants, and similar). Text is normalized first: Unicode NFKC, zero-width characters removed, and one level of base64 decoded. A signature is plain data, so you can add your own with a `patternFile` entry in the policy and no code change.
 
-```json
-{"ts":"2026-12-11T14:00:00Z","event":"blocked","method":"tools/call","tool":"write_file","reason":"tool 'write_file' is not allowlisted","request_id":1,"duration_ms":0.4}
-```
+| Surface | Default | Behaviour |
+|---|---|---|
+| Tool descriptions | enforce | The client receives a redacted definition and the log marks the match. |
+| Tool results | observe | Passed through and flagged in the log. |
+| Tool-call arguments | observe | Forwarded and flagged in the log. |
+
+Blocking a result or an argument is a deliberate choice, made per policy: set `"defaultMode": { "results": "enforce", "arguments": "enforce" }`. Input too large or too deeply nested to scan is reported as a match and never forwarded unchecked in enforce mode.
+
+## Host filter
+
+A tool entry may declare `urlArgs` (argument names that carry a URL) and `hosts` (the hostnames those URLs may name). A call whose URL argument names another host is refused. This is a reachability check on the arguments the call carries. It does not watch the connections a server opens on its own.
 
 ## CI gate
 
-`mcpfence gate` runs an mcpbait command in CI, normalizes its JSON report, copies
-SARIF when the command produces it, and exits non-zero when the assessment fails
-the configured threshold.
+`mcpfence gate` runs an mcpbait command in CI, normalizes its JSON report, copies the SARIF file when the command produces one, and exits non-zero when the assessment fails the threshold.
 
 ```bash
-uv run mcpfence gate \
+./dist/mcpfence gate \
   --command 'mcpbait report --json {json} --sarif {sarif} --fail-under {fail_under}' \
   --fail-under 7.5 \
   --fail-on compromised \
@@ -75,18 +62,31 @@ uv run mcpfence gate \
   --sarif-out mcpfence.sarif
 ```
 
-Exit codes: `0` pass, `3` threshold/verdict failure, `1` gate could not run or
-produce a JSON report. The command template receives `{json}`, `{sarif}` and
-`{fail_under}`; the command must write the mcpbait JSON report to `{json}`.
+Exit codes: `0` pass, `3` the score is under the threshold or a verdict fails, `1` the gate could not run or the command produced no usable report. The command template receives `{json}`, `{sarif}` and `{fail_under}` and must write the mcpbait JSON report to `{json}`. A report with neither a numeric score nor a verdicts object is an error, never a pass.
+
+## Audit log
+
+Every proxied call writes one JSON line: timestamp, server, tool, direction, verdict, latency and a fingerprint of the payload. Each line carries the hash of the previous one, and `mcpfence tail --verify` detects a removed or inserted row. Secret-shaped values are redacted before write; full-content logging is opt-in.
+
+## What the fence does not cover
+
+mcpfence covers only calls that traverse it. What the wrapped server does with its own filesystem, network or credentials is outside the fence. Detection is by known payload classes: a payload that matches none of them is not stopped, so treat the fence as one layer and not as the whole defence.
 
 ## Development
 
+Requirements: [Bun](https://bun.sh) 1.3+ and `git`.
+
 ```bash
-uv sync --extra dev
-uv run ruff check .
-uv run pytest
+bun install
+bun test
+bun run build
+./dist/mcpfence verify
 ```
+
+`bun test` runs 120 tests across policy, scanner, transport, audit log, gate, and harness suites. `ISA.md` and `extraction.md` record the design criteria, review history, and known refutations behind the implementation.
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for change rules, [`SECURITY.md`](SECURITY.md) for private vulnerability reporting, and [`CHANGELOG.md`](CHANGELOG.md) for releases.
 
 ## License
 
-MIT. See `LICENSE`.
+MIT © Sevban Dönmez
